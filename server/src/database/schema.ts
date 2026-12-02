@@ -501,3 +501,50 @@ export const telegramApiLogs = sqliteTable(
     index('telegram_api_logs_created_idx').on(table.createdAt),
   ],
 );
+
+export const telegramAccounts = sqliteTable(
+  'telegram_accounts',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    encryptedSession: text('encrypted_session').notNull(),
+    accountStatus: text('account_status').notNull().default('active'), // 'active' | 'revoked' | 'expired' | 'disconnected'
+    telegramUserId: text('telegram_user_id'),
+    telegramUsername: text('telegram_username'),
+    telegramFirstName: text('telegram_first_name'),
+    lastConnectedAt: integer('last_connected_at'),
+    revokedAt: integer('revoked_at'),
+    revokedReason: text('revoked_reason'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => [
+    index('telegram_accounts_user_idx').on(table.userId),
+    index('telegram_accounts_status_idx').on(table.accountStatus),
+    index('telegram_accounts_user_status_idx').on(table.userId, table.accountStatus),
+  ],
+);
+
+export const telegramMtprotoChallenges = sqliteTable(
+  'telegram_mtproto_challenges',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    encryptedTempSession: text('encrypted_temp_session').notNull(),
+    encryptedPhoneHashPayload: text('encrypted_phone_hash_payload').notNull(),
+    isCodeViaApp: integer('is_code_via_app', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    expiresAt: integer('expires_at').notNull(),
+    consumedAt: integer('consumed_at'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    index('telegram_mtproto_challenges_user_idx').on(table.userId),
+    index('telegram_mtproto_challenges_expires_idx').on(table.expiresAt),
+  ],
+);

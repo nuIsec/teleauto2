@@ -26,6 +26,10 @@ export interface AppConfig {
   smtpFrom: string;
   telegramBotToken: string;
   telegramWebhookSecret: string;
+  telegramApiIdRaw: string;
+  telegramApiId: number | null;
+  telegramApiHash: string;
+  telegramMtprotoTimeoutMs: number;
 }
 
 export function resolveDatabasePath(databaseUrl: string): string {
@@ -35,6 +39,23 @@ export function resolveDatabasePath(databaseUrl: string): string {
     return stripped || ':memory:';
   }
   return path.isAbsolute(stripped) ? stripped : path.resolve(process.cwd(), stripped);
+}
+
+export function parseTelegramApiId(raw: string | undefined): number | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return null;
+  }
+  return parsed;
+}
+
+export function isValidTelegramApiHash(hash: string | undefined): boolean {
+  const trimmed = (hash || '').trim();
+  return /^[a-f0-9]{32}$/i.test(trimmed);
 }
 
 export function loadConfig(): AppConfig {
@@ -64,6 +85,14 @@ export function loadConfig(): AppConfig {
     (isProduction ? '' : `http://localhost:${port}`);
 
   const smtpPortParsed = Number(process.env.SMTP_PORT || 587);
+  const telegramApiIdRaw = (process.env.TELEGRAM_API_ID || '').trim();
+  const telegramApiId = parseTelegramApiId(telegramApiIdRaw);
+  const telegramApiHash = (process.env.TELEGRAM_API_HASH || '').trim();
+  const mtprotoTimeoutParsed = Number(process.env.TELEGRAM_MTPROTO_TIMEOUT_MS || 10000);
+  const telegramMtprotoTimeoutMs =
+    Number.isFinite(mtprotoTimeoutParsed) && mtprotoTimeoutParsed >= 1000
+      ? Math.min(Math.floor(mtprotoTimeoutParsed), 60000)
+      : 10000;
 
   return {
     nodeEnv,
@@ -87,6 +116,10 @@ export function loadConfig(): AppConfig {
     smtpFrom: (process.env.SMTP_FROM || '').trim(),
     telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
     telegramWebhookSecret: (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim(),
+    telegramApiIdRaw,
+    telegramApiId,
+    telegramApiHash,
+    telegramMtprotoTimeoutMs,
   };
 }
 
@@ -96,6 +129,7 @@ export interface IntegrationStatus {
   smtpConfigured: boolean;
   telegramBotConfigured: boolean;
   telegramWebhookConfigured: boolean;
+  telegramMtprotoConfigured: boolean;
   persistentSecretsConfigured: boolean;
 }
 
@@ -108,6 +142,9 @@ export function getIntegrationStatus(cfg: AppConfig): IntegrationStatus {
     smtpConfigured: Boolean(cfg.smtpHost && cfg.smtpFrom),
     telegramBotConfigured: Boolean(cfg.telegramBotToken),
     telegramWebhookConfigured: Boolean(cfg.telegramWebhookSecret),
+    telegramMtprotoConfigured: Boolean(
+      cfg.telegramApiId !== null && isValidTelegramApiHash(cfg.telegramApiHash),
+    ),
     persistentSecretsConfigured: Boolean(
       process.env.SESSION_SECRET?.trim() && process.env.ENCRYPTION_KEY?.trim(),
     ),
@@ -142,6 +179,11 @@ export function validateStartupConfig(cfg: AppConfig): { warnings: string[]; err
   }
   if (!cfg.telegramBotToken) {
     warnings.push('TELEGRAM_BOT_TOKEN is not configured; live Telegram Bot API lookups and invite links require a token.');
+  }
+  if (!cfg.telegramApiIdRaw && !cfg.telegramApiHash) {
+    warnings.push('TELEGRAM_API_ID and TELEGRAM_API_HASH are not configured; Telegram MTProto account features are inactive.');
+  } else if (cfg.telegramApiId === null || !isValidTelegramApiHash(cfg.telegramApiHash)) {
+    warnings.push('Telegram MTProto credentials (TELEGRAM_API_ID, TELEGRAM_API_HASH) are incomplete or invalid.');
   }
 
   return { warnings, errors };

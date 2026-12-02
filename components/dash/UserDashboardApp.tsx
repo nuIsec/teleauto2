@@ -27,6 +27,7 @@ import { ApiError, apiRequest, formatCurrency, formatDate, formatDateTime } from
 import { AddMembersSection } from './AddMembersSection';
 import { ChannelInspectorSection } from './ChannelInspectorSection';
 import { DashShell, type NavItem } from './DashShell';
+import { MtprotoAccountSection } from './MtprotoAccountSection';
 import type {
   AuthUser,
   ImportedFileSummary,
@@ -1050,7 +1051,7 @@ export function UserDashboardApp() {
 
           <form
             onSubmit={handleSaveProfile}
-            className="max-w-lg rounded-2xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
+            className="max-w-2xl rounded-2xl border border-white/[0.08] bg-[#111114] p-6 space-y-4"
           >
             <div>
               <label
@@ -1082,7 +1083,7 @@ export function UserDashboardApp() {
             </button>
           </form>
 
-          <div className="max-w-lg rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
+          <div className="max-w-2xl rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
             <h2 className="font-display text-sm font-semibold text-white">
               Integration Readiness
             </h2>
@@ -1097,6 +1098,20 @@ export function UserDashboardApp() {
                   }
                 >
                   {integrations.telegramBotConfigured ? 'Configured' : 'Requires Bot Token'}
+                </dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-zinc-400">Telegram MTProto API</dt>
+                <dd
+                  className={
+                    integrations.telegramMtprotoConfigured
+                      ? 'text-emerald-400'
+                      : 'text-amber-400'
+                  }
+                >
+                  {integrations.telegramMtprotoConfigured
+                    ? 'Configured (Env)'
+                    : 'Requires API ID & Hash'}
                 </dd>
               </div>
               <div className="flex justify-between">
@@ -1124,6 +1139,10 @@ export function UserDashboardApp() {
                 </dd>
               </div>
             </dl>
+          </div>
+
+          <div className="max-w-2xl">
+            <MtprotoAccountSection />
           </div>
         </div>
       )}

@@ -11,8 +11,10 @@ import {
   createSecurityHeadersMiddleware,
   verifyCsrfOrigin,
 } from './server/src/middleware/security.ts';
+import { getMtprotoManager } from './server/src/integrations/telegramMtproto.ts';
 import { createAdminRouter } from './server/src/routes/adminRoutes.ts';
 import { createAuthRouter } from './server/src/routes/authRoutes.ts';
+import { createMtprotoRouter } from './server/src/routes/mtprotoRoutes.ts';
 import { createPublicRouter } from './server/src/routes/publicRoutes.ts';
 import { createTelegramWebhookRouter } from './server/src/routes/telegramWebhookRoutes.ts';
 import { createUserRouter } from './server/src/routes/userRoutes.ts';
@@ -43,6 +45,7 @@ export function createApiApp(): Express {
   app.use('/api', createPublicRouter());
   app.use('/api', createAuthRouter());
   app.use('/api', createTelegramWebhookRouter());
+  app.use('/api', createMtprotoRouter());
   app.use('/api/admin', createAdminRouter());
   app.use('/api', createUserRouter());
 
@@ -110,7 +113,10 @@ async function main(): Promise<void> {
 
   const shutdown = async (signal: string) => {
     logStructured('info', 'graceful_shutdown_start', { signal });
-    await worker.stop();
+    await Promise.all([
+      worker.stop(),
+      getMtprotoManager(conn).shutdownAll(),
+    ]);
     server.close(() => {
       try {
         conn.sqlite.close();

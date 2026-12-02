@@ -153,6 +153,20 @@ export function AdminDashboardApp() {
     }>
   >([]);
   const [security, setSecurity] = useState<SecurityData | null>(null);
+  const [mtprotoAccounts, setMtprotoAccounts] = useState<
+    Array<{
+      id: string;
+      userId: string;
+      userEmail: string;
+      userName: string;
+      accountStatus: string;
+      telegramUsername: string | null;
+      telegramFirstName: string | null;
+      lastConnectedAt: number | null;
+      createdAt: number;
+    }>
+  >([]);
+  const [integrations, setIntegrations] = useState<Record<string, boolean>>({});
   const [tickets, setTickets] = useState<
     Array<{
       id: string;
@@ -198,7 +212,7 @@ export function AdminDashboardApp() {
 
   const loadAdminData = useCallback(async (searchQuery = '') => {
     try {
-      const [ov, us, pl, cm, sec, st, tk] = await Promise.all([
+      const [ov, us, pl, cm, sec, st, tk, mtp] = await Promise.all([
         apiRequest<AdminOverviewData>('/api/admin/overview'),
         apiRequest<{ users: AdminUserRow[] }>(
           `/api/admin/users?q=${encodeURIComponent(searchQuery)}`,
@@ -246,6 +260,19 @@ export function AdminDashboardApp() {
             createdAt: number;
           }>;
         }>('/api/admin/support'),
+        apiRequest<{
+          accounts: Array<{
+            id: string;
+            userId: string;
+            userEmail: string;
+            userName: string;
+            accountStatus: string;
+            telegramUsername: string | null;
+            telegramFirstName: string | null;
+            lastConnectedAt: number | null;
+            createdAt: number;
+          }>;
+        }>('/api/admin/mtproto/accounts'),
       ]);
 
       setOverview(ov);
@@ -254,6 +281,7 @@ export function AdminDashboardApp() {
       setCampaigns(cm.campaigns);
       setSecurity(sec);
       setTickets(tk.tickets);
+      setMtprotoAccounts(mtp.accounts);
       setSettingsForm((prev) => ({
         ...prev,
         ...st.settings,
@@ -264,8 +292,13 @@ export function AdminDashboardApp() {
   }, []);
 
   useEffect(() => {
-    apiRequest<{ authenticated: boolean; user: AuthUser | null }>('/api/auth/me')
+    apiRequest<{
+      authenticated: boolean;
+      user: AuthUser | null;
+      integrations?: Record<string, boolean>;
+    }>('/api/auth/me')
       .then((res) => {
+        setIntegrations(res.integrations || {});
         if (res.authenticated && res.user) {
           setUser(res.user);
           if (res.user.role === 'admin') {
@@ -423,6 +456,25 @@ export function AdminDashboardApp() {
         variant: 'error',
         title: 'Bot connection failed',
         description: err instanceof ApiError ? err.message : 'Check TELEGRAM_BOT_TOKEN.',
+      });
+    }
+  };
+
+  const handleRevokeMtprotoAccount = async (accountId: string) => {
+    try {
+      await apiRequest(`/api/admin/mtproto/accounts/${accountId}/revoke`, {
+        method: 'POST',
+      });
+      await loadAdminData(userSearch);
+      notify({
+        variant: 'info',
+        title: 'MTProto session revoked',
+      });
+    } catch (err) {
+      notify({
+        variant: 'error',
+        title: 'Revocation failed',
+        description: err instanceof ApiError ? err.message : 'Unable to revoke MTProto session.',
       });
     }
   };
@@ -1224,6 +1276,68 @@ export function AdminDashboardApp() {
               </table>
             </div>
           </div>
+          {/* Authorized MTProto Account Sessions */}
+          <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
+            <h2 className="font-display text-base font-semibold text-white">
+              Encrypted Telegram MTProto Sessions
+            </h2>
+            {mtprotoAccounts.length === 0 ? (
+              <p className="mt-3 text-xs text-zinc-500">
+                No Telegram MTProto accounts linked yet.
+              </p>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-white/[0.08] text-zinc-400">
+                    <tr>
+                      <th className="py-2 pr-4">User</th>
+                      <th className="py-2 pr-4">Telegram Account</th>
+                      <th className="py-2 pr-4">Status</th>
+                      <th className="py-2 pr-4">Last Connected</th>
+                      <th className="py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.04]">
+                    {mtprotoAccounts.map((acc) => (
+                      <tr key={acc.id}>
+                        <td className="py-2.5 pr-4 text-zinc-200">{acc.userEmail}</td>
+                        <td className="py-2.5 pr-4 font-mono-tabular text-zinc-300">
+                          {acc.telegramUsername || acc.telegramFirstName || 'Authorized Account'}
+                        </td>
+                        <td className="py-2.5 pr-4 capitalize">
+                          <span
+                            className={
+                              acc.accountStatus === 'active'
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
+                            }
+                          >
+                            {acc.accountStatus}
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono-tabular text-zinc-500">
+                          {acc.lastConnectedAt
+                            ? formatDateTime(acc.lastConnectedAt)
+                            : 'Never'}
+                        </td>
+                        <td className="py-2.5 text-right">
+                          {acc.accountStatus === 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeMtprotoAccount(acc.id)}
+                              className="rounded-lg bg-rose-500/15 px-2.5 py-1 text-rose-300 hover:bg-rose-500/25"
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1234,13 +1348,33 @@ export function AdminDashboardApp() {
             <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
               Platform Settings
             </h1>
-            <button
-              type="button"
-              onClick={() => void handleTestTelegramBot()}
-              className="rounded-xl border border-white/10 bg-[#111114] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-white/5"
-            >
-              Test Telegram Bot Connection
-            </button>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span
+                className={`rounded-lg border px-2.5 py-1.5 ${
+                  integrations.telegramBotConfigured
+                    ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-500/20 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                Bot API: {integrations.telegramBotConfigured ? 'Ready' : 'Unset'}
+              </span>
+              <span
+                className={`rounded-lg border px-2.5 py-1.5 ${
+                  integrations.telegramMtprotoConfigured
+                    ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-500/20 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                MTProto (Env): {integrations.telegramMtprotoConfigured ? 'Ready' : 'Unset'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleTestTelegramBot()}
+                className="rounded-xl border border-white/10 bg-[#111114] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-white/5"
+              >
+                Test Telegram Bot Connection
+              </button>
+            </div>
           </div>
 
           <form

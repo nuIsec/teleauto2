@@ -22,6 +22,8 @@ import {
   TelegramBotClient,
   TelegramServiceError,
 } from '../integrations/telegram.ts';
+import { getMtprotoManager } from '../integrations/telegramMtproto.ts';
+import { listAdminTelegramAccounts } from '../services/mtprotoSessionService.ts';
 import {
   getClientIp,
   requireAdmin,
@@ -811,6 +813,28 @@ export function createAdminRouter(): Router {
       }
       res.status(502).json({ error: 'Unable to connect to Telegram Bot API.' });
     }
+  });
+
+  router.get('/mtproto/accounts', (_req, res) => {
+    const conn = getDatabase();
+    const accounts = listAdminTelegramAccounts(conn);
+    res.json({ accounts });
+  });
+
+  router.post('/mtproto/accounts/:id/revoke', async (req: RequestWithAuth, res) => {
+    const conn = getDatabase();
+    const manager = getMtprotoManager(conn);
+    const revoked = await manager.revokeAccount({
+      accountId: paramStr(req.params.id),
+      actorUserId: req.authUser!.id,
+      reason: 'Revoked by platform administrator',
+      ipAddress: getClientIp(req),
+    });
+    if (!revoked) {
+      res.status(404).json({ error: 'Telegram MTProto account not found.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   router.get('/support', (_req, res) => {
