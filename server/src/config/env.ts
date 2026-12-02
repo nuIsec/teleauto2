@@ -1,0 +1,148 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+const EPHEMERAL_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+
+export interface AppConfig {
+  nodeEnv: string;
+  isProduction: boolean;
+  host: string;
+  port: number;
+  databaseUrl: string;
+  databasePath: string;
+  appUrl: string;
+  trustProxy: boolean | number;
+  sessionSecret: string;
+  encryptionKey: string;
+  adminEmail: string;
+  googleClientId: string;
+  googleClientSecret: string;
+  googleCallbackUrl: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  smtpPass: string;
+  smtpFrom: string;
+  telegramBotToken: string;
+  telegramWebhookSecret: string;
+}
+
+export function resolveDatabasePath(databaseUrl: string): string {
+  const raw = databaseUrl.trim();
+  const stripped = raw.startsWith('file:') ? raw.slice(5) : raw;
+  if (!stripped || stripped === ':memory:') {
+    return stripped || ':memory:';
+  }
+  return path.isAbsolute(stripped) ? stripped : path.resolve(process.cwd(), stripped);
+}
+
+export function loadConfig(): AppConfig {
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  const isProduction = nodeEnv === 'production';
+
+  const host = process.env.IP || process.env.HOST || (isProduction ? '::' : '0.0.0.0');
+  const parsedPort = process.env.PORT ? Number(process.env.PORT) : 3000;
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
+
+  const databaseUrl = process.env.DATABASE_URL || 'file:./data/app.db';
+  const databasePath = resolveDatabasePath(databaseUrl);
+
+  const trustProxyEnv = process.env.TRUST_PROXY;
+  let trustProxy: boolean | number = 1;
+  if (trustProxyEnv === 'false' || trustProxyEnv === '0') {
+    trustProxy = false;
+  } else if (trustProxyEnv && !Number.isNaN(Number(trustProxyEnv))) {
+    trustProxy = Number(trustProxyEnv);
+  }
+
+  const sessionSecret = process.env.SESSION_SECRET?.trim() || EPHEMERAL_SESSION_SECRET;
+  const encryptionKey = process.env.ENCRYPTION_KEY?.trim() || EPHEMERAL_ENCRYPTION_KEY;
+
+  const appUrl =
+    process.env.APP_URL?.trim() ||
+    (isProduction ? '' : `http://localhost:${port}`);
+
+  const smtpPortParsed = Number(process.env.SMTP_PORT || 587);
+
+  return {
+    nodeEnv,
+    isProduction,
+    host,
+    port,
+    databaseUrl,
+    databasePath,
+    appUrl,
+    trustProxy,
+    sessionSecret,
+    encryptionKey,
+    adminEmail: (process.env.ADMIN_EMAIL || '').trim().toLowerCase(),
+    googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+    googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+    googleCallbackUrl: (process.env.GOOGLE_CALLBACK_URL || '').trim(),
+    smtpHost: (process.env.SMTP_HOST || '').trim(),
+    smtpPort: Number.isFinite(smtpPortParsed) ? smtpPortParsed : 587,
+    smtpUser: (process.env.SMTP_USER || '').trim(),
+    smtpPass: (process.env.SMTP_PASS || '').trim(),
+    smtpFrom: (process.env.SMTP_FROM || '').trim(),
+    telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+    telegramWebhookSecret: (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim(),
+  };
+}
+
+export interface IntegrationStatus {
+  googleOAuthConfigured: boolean;
+  adminAuthConfigured: boolean;
+  smtpConfigured: boolean;
+  telegramBotConfigured: boolean;
+  telegramWebhookConfigured: boolean;
+  persistentSecretsConfigured: boolean;
+}
+
+export function getIntegrationStatus(cfg: AppConfig): IntegrationStatus {
+  return {
+    googleOAuthConfigured: Boolean(
+      cfg.googleClientId && cfg.googleClientSecret && cfg.googleCallbackUrl,
+    ),
+    adminAuthConfigured: Boolean(cfg.adminEmail),
+    smtpConfigured: Boolean(cfg.smtpHost && cfg.smtpFrom),
+    telegramBotConfigured: Boolean(cfg.telegramBotToken),
+    telegramWebhookConfigured: Boolean(cfg.telegramWebhookSecret),
+    persistentSecretsConfigured: Boolean(
+      process.env.SESSION_SECRET?.trim() && process.env.ENCRYPTION_KEY?.trim(),
+    ),
+  };
+}
+
+export function validateStartupConfig(cfg: AppConfig): { warnings: string[]; errors: string[] } {
+  const warnings: string[] = [];
+  const errors: string[] = [];
+
+  if (!cfg.databaseUrl) {
+    errors.push('DATABASE_URL is required (for example: file:./data/app.db).');
+  }
+
+  if (cfg.isProduction && !process.env.PORT) {
+    warnings.push('PORT is not set; defaulting to 3000. On AlwaysData, PORT is injected automatically.');
+  }
+  if (!process.env.SESSION_SECRET?.trim()) {
+    warnings.push('SESSION_SECRET is not set; using an ephemeral runtime key (sessions reset on restart).');
+  }
+  if (!process.env.ENCRYPTION_KEY?.trim()) {
+    warnings.push('ENCRYPTION_KEY is not set; using an ephemeral runtime encryption key.');
+  }
+  if (!cfg.googleClientId || !cfg.googleClientSecret || !cfg.googleCallbackUrl) {
+    warnings.push('Google OAuth credentials (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_CALLBACK_URL) are not fully configured.');
+  }
+  if (!cfg.adminEmail) {
+    warnings.push('ADMIN_EMAIL is not configured; administrator login requests will not dispatch emails.');
+  }
+  if (!cfg.smtpHost || !cfg.smtpFrom) {
+    warnings.push('SMTP settings (SMTP_HOST, SMTP_FROM) are incomplete; outbound emails will be unavailable.');
+  }
+  if (!cfg.telegramBotToken) {
+    warnings.push('TELEGRAM_BOT_TOKEN is not configured; live Telegram Bot API lookups and invite links require a token.');
+  }
+
+  return { warnings, errors };
+}

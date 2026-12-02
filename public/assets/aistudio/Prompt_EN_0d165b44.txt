@@ -1,0 +1,1037 @@
+MASTER PROJECT DEVELOPMENT PROMPT
+
+Build a Professional Telegram Community Management SaaS Platform Using Node.js
+
+Act as a senior full-stack software architect, senior Node.js engineer, cybersecurity engineer, UI/UX designer, and SaaS product developer.
+
+Your task is to design and build a complete, production-oriented Telegram Community Management SaaS platform inspired by the functionality and workflow of:
+
+- Reference website: https://telegramauto.com/
+- Reference GitHub project: https://github.com/YafetGetu/telegram-member-scraper-adder
+
+The reference projects are for product research and workflow inspiration only. Do not copy their source code or implement unauthorized member scraping, unsolicited bulk invitations, or account-session harvesting.
+
+I want a fully functional online SaaS platform, not a static demo, not a UI prototype, and not a collection of disconnected pages.
+
+The entire project must be developed using Node.js.
+
+---
+
+1. TECHNOLOGY STACK
+
+Use the following technology stack:
+
+Backend
+
+- Node.js
+- Express.js
+- JavaScript or TypeScript (prefer TypeScript).
+- REST API architecture.
+- Modular service architecture.
+- Secure session management.
+- Background task processing without Redis.
+
+Frontend
+
+- React
+- TypeScript
+- Tailwind CSS v4
+- Framer Motion
+- Lucide Icons
+- Radix UI
+- Reusable components.
+
+Database
+
+Use SQLite exclusively.
+
+Requirements:
+
+- Use DATABASE_URL as the database connection variable.
+- Support SQLite database paths through environment configuration.
+- Use Prisma ORM with a compatible SQLite driver or Drizzle ORM.
+- Implement migrations.
+- Implement database indexing.
+- Implement proper relational database structures.
+- Never require Redis.
+- Never require MongoDB.
+- Never require MySQL.
+
+Hosting
+
+The application must be compatible with:
+
+https://www.alwaysdata.com/
+
+IMPORTANT:
+AlwaysData controls the application port.
+
+Never hardcode a production port.
+
+The application must use the hosting environment variables:
+
+- IP
+- HOST
+- PORT
+
+Listen on the IP and port supplied by AlwaysData.
+
+Example:
+
+const host = process.env.IP || process.env.HOST || "::";
+const port = Number(process.env.PORT);
+
+The application must not assume that port 3000, 3001, or any other fixed port is available.
+
+Use a proper production startup script and ensure the application works within AlwaysData's Node.js hosting environment.
+
+---
+
+2. PROJECT DESIGN AND BRAND IDENTITY
+
+Create a premium, modern, professional SaaS interface inspired by:
+
+https://animate-ui.com/
+
+Design requirements:
+
+- Dark-first design.
+- Almost-black backgrounds.
+- Professional dark gray surfaces.
+- Subtle borders.
+- Beautiful rounded buttons.
+- Smooth hover effects.
+- Premium typography.
+- Modern sidebar navigation.
+- Elegant dropdown menus.
+- Animated modal dialogs.
+- Smooth page transitions.
+- Professional loading skeletons.
+- Interactive charts.
+- Beautiful empty states.
+- Toast notifications.
+- Responsive layouts.
+
+Use a consistent design system throughout the entire application.
+
+The UI must look like an established commercial SaaS product.
+
+Avoid generic AI-generated dashboard designs.
+
+Use animations carefully without compromising performance.
+
+Support mobile, tablet, and desktop screens.
+
+---
+
+3. LANDING PAGE
+
+Build a professional public landing page.
+
+The landing page should include:
+
+- Premium navigation bar.
+- Brand logo.
+- Hero section.
+- Clear product introduction.
+- Main call-to-action.
+- Google sign-in button.
+- Product feature previews.
+- Subscription plans.
+- Frequently asked questions.
+- Footer.
+- Privacy Policy.
+- Terms of Service.
+
+The landing page should not expose internal administrative functionality.
+
+IMPORTANT:
+Do not display an Admin Login button.
+
+Do not display an Admin Dashboard link.
+
+Do not reveal internal security mechanisms, authentication architecture, or administrative features in public-facing UI text.
+
+Security should be implemented internally without advertising sensitive implementation details.
+
+---
+
+4. AUTHENTICATION SYSTEM
+
+Implement Google OAuth authentication.
+
+Google Authentication
+
+Users must be able to:
+
+- Create an account using Google.
+- Sign in using Google.
+- Sign out.
+- Maintain secure sessions.
+- Access their personal dashboard.
+
+Display an attractive Google icon inside the authentication button.
+
+Use official Google OAuth 2.0.
+
+Required environment variables:
+
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_CALLBACK_URL=
+
+Do not allow authentication when the required Google OAuth credentials are missing.
+
+Validate Google identity tokens on the backend.
+
+Never trust client-side authentication state.
+
+Prevent duplicate accounts and properly handle account linking.
+
+---
+
+5. HIDDEN ADMIN AUTHENTICATION
+
+Create a separate administrator authentication system.
+
+Admin authentication must be accessible only through:
+
+/login-admin
+
+There must be no visible administrator login button anywhere on the public website.
+
+Admin login workflow
+
+The administrator email must be configured using:
+
+ADMIN_EMAIL=
+
+Workflow:
+
+1. Administrator opens /login-admin.
+2. A minimal login interface appears.
+3. Administrator enters their email address.
+4. The server compares the submitted email against ADMIN_EMAIL.
+5. If the email matches, send a secure one-time login link to the configured administrator email.
+6. The email contains a cryptographically secure, single-use authentication token.
+7. The token expires after a short period, such as 10 minutes.
+8. Once verified, establish a secure administrator session.
+9. Redirect the administrator to /dashboard.
+
+Security requirements:
+
+- Never reveal whether an arbitrary email address is registered as an administrator.
+- Rate-limit login requests.
+- Store token hashes instead of raw tokens.
+- Make tokens single-use.
+- Prevent token replay.
+- Protect against brute-force attempts.
+- Record authentication events.
+
+IP Blocking
+
+If an IP address makes four consecutive invalid administrator authentication attempts:
+
+- Immediately block that IP.
+- Store the IP block in SQLite.
+- Make the block persistent.
+- Do not automatically expire the block.
+- Only an administrator can manually unblock it through the admin dashboard.
+
+Use trusted proxy configuration carefully.
+
+Do not allow users to spoof their IP through arbitrary HTTP headers.
+
+The administrator must have the ability to:
+
+- View blocked IP addresses.
+- View failed login attempts.
+- View timestamps.
+- View associated security events.
+- Manually unblock an IP.
+- Review administrator activity.
+
+IMPORTANT:
+The administrator must also be able to use the normal user-facing platform features from the administrator account.
+
+---
+
+6. USER DASHBOARD
+
+The user dashboard must be accessible through:
+
+/dash
+
+The administrator dashboard must be accessible through:
+
+/dashboard
+
+Create a completely separate interface for administrators and regular users.
+
+User dashboard sidebar
+
+Include:
+
+1. Overview
+2. Telegram Channel Information
+3. Member Data Management
+4. Add Members / Invitation Campaigns
+5. My Files
+6. Subscription
+7. Activity History
+8. Settings
+9. Support
+
+The sidebar should have modern icons and smooth transitions.
+
+Dashboard overview
+
+Display:
+
+- Welcome message.
+- Account information.
+- Current subscription.
+- Subscription expiration date.
+- Remaining subscription time.
+- Available features.
+- Recent activity.
+- Total imported IDs.
+- Completed invitation campaigns.
+- Pending invitation requests.
+- Usage statistics.
+
+Display subscription information clearly.
+
+For example:
+
+Plan: Professional
+
+Expires: 2027-01-15
+
+Remaining: 30 days
+
+The subscription information must come from the database.
+
+Never hardcode subscription values.
+
+---
+
+7. TELEGRAM CHANNEL AND GROUP INFORMATION
+
+Create a dedicated section for inspecting public Telegram channels and groups.
+
+The user enters a public Telegram username.
+
+Example:
+
+@channelname
+
+The system should validate the username and retrieve information that Telegram officially makes available.
+
+Display:
+
+- Channel or group profile image.
+- Channel or group name.
+- Public username.
+- Description, when available.
+- Member count, when available.
+- Channel or group type.
+
+Design a beautiful information card.
+
+The profile image should be displayed prominently.
+
+The username should appear below the channel name.
+
+The member count should appear alongside the other statistics.
+
+Do not fabricate unavailable information.
+
+Member selection preferences
+
+Provide a configuration interface that lets the user select:
+
+- Whether administrator information should be included in an authorized data export.
+- Whether to process all eligible records or a selected number.
+- The desired record count.
+
+Use a slider with a fixed visual width.
+
+The slider must adapt to the available record count.
+
+If the total number is large, display sensible increments while preserving the ability to select the maximum.
+
+Only process information the user is authorized to access and export.
+
+Do not bypass Telegram visibility restrictions or scrape hidden member information.
+
+---
+
+8. CSV DATA EXPORT
+
+Implement a professional CSV export system.
+
+Users can export authorized records into:
+
+ids.csv
+
+The requested file format is:
+
+8042749507
+3972539151
+5396815149
+1573503790
+
+Requirements:
+
+- One numeric ID per line.
+- No unnecessary columns.
+- No additional metadata.
+- UTF-8 encoding.
+- Proper CSV/text formatting.
+- Validate every exported record.
+- Remove duplicates.
+
+IMPORTANT:
+Generate the file in a streaming response or directly in the browser whenever practical.
+
+Do not permanently store exported files on the server.
+
+Do not leave temporary files behind.
+
+Once the export is generated, automatically trigger the user's browser download.
+
+The download should start immediately after the user requests it.
+
+Use proper HTTP download headers.
+
+---
+
+9. MEMBER DATA IMPORT AND MANAGEMENT
+
+Create a section named:
+
+Add Members
+
+The user must be able to manage invitations to their own Telegram community.
+
+Step 1: Destination channel
+
+Ask the user to enter their destination Telegram channel or group username.
+
+Example:
+
+@mychannel
+
+Validate the destination.
+
+Display:
+
+- Profile image.
+- Channel name.
+- Username.
+- Member count, when available.
+
+After successful validation, replace the username input with the destination information card.
+
+Step 2: CSV upload
+
+Allow the user to upload a CSV file containing numeric Telegram IDs or other supported identifiers for records they are authorized to manage.
+
+After uploading:
+
+- Parse the file.
+- Validate its structure.
+- Count all records.
+- Count valid records.
+- Count invalid records.
+- Detect duplicate IDs.
+- Display a clear import report.
+
+Provide an option:
+
+Remove invalid records.
+
+Allow users to preview the imported data before processing.
+
+Step 3: Invitation configuration
+
+Allow the user to configure:
+
+- Invitation campaign name.
+- Invitation message.
+- Processing delay.
+- Maximum campaign size.
+- Campaign start and stop controls.
+
+Use a configurable delay with a minimum of 2 seconds between processing tasks.
+
+The delay is a scheduling preference, not a way to bypass Telegram's restrictions.
+
+Do not attempt to force-add users to groups.
+
+Do not automatically message people who have not opted in.
+
+Step 4: Invitation workflow
+
+Use Telegram's official Bot API.
+
+Generate invitation links for the destination community.
+
+Where supported, enable join requests.
+
+Allow the administrator or authorized community manager to review and approve incoming requests.
+
+Users must actively choose to join.
+
+Display campaign statistics:
+
+- Total eligible records.
+- Invitations generated.
+- Links delivered.
+- Join requests received.
+- Approved requests.
+- Declined requests.
+- Failed operations.
+
+Provide pause, resume, and cancel controls.
+
+Handle Telegram API errors gracefully.
+
+Never claim an invitation was accepted unless Telegram confirms the corresponding event.
+
+---
+
+10. TELEGRAM INTEGRATION
+
+Use the official Telegram Bot API.
+
+Environment variables:
+
+TELEGRAM_BOT_TOKEN=
+
+TELEGRAM_WEBHOOK_SECRET=
+
+Implement:
+
+- Bot connection validation.
+- Webhook integration.
+- Webhook secret verification.
+- Channel and group information retrieval where permitted.
+- Invite link creation.
+- Join request handling.
+- Membership event tracking.
+- Administrative permission checks.
+- Error handling.
+- API request logging.
+
+Do not request or collect users' personal Telegram phone verification codes.
+
+Do not store personal Telegram account sessions.
+
+Do not implement unauthorized Telethon user-account automation.
+
+All Telegram operations must respect the official API permissions and platform restrictions.
+
+---
+
+11. SUBSCRIPTION SYSTEM
+
+Build a complete subscription management system.
+
+The platform must support multiple subscription plans.
+
+Example plans:
+
+Free
+
+- Limited imports.
+- Basic channel information.
+- Limited invitation campaigns.
+- Basic activity history.
+
+Starter
+
+- Higher usage limits.
+- More campaigns.
+- Extended history.
+
+Professional
+
+- Increased campaign capacity.
+- Advanced analytics.
+- More management tools.
+- Priority support.
+
+Enterprise
+
+- Custom limits.
+- Team functionality.
+- Advanced reporting.
+- Administrative controls.
+
+The administrator must be able to create, edit, disable, and delete plans.
+
+Each subscription must have:
+
+- Plan ID.
+- User ID.
+- Start date.
+- Expiration date.
+- Status.
+- Usage limits.
+- Payment status.
+
+Automatically enforce subscription expiration.
+
+Prevent users from accessing paid features after expiration.
+
+Allow administrators to manually:
+
+- Assign subscriptions.
+- Extend subscriptions.
+- Change plans.
+- Suspend subscriptions.
+- Reactivate subscriptions.
+- Set custom usage limits.
+
+Implement a payment-provider integration interface so payment gateways can be added without rewriting the subscription system.
+
+Do not simulate successful payments.
+
+---
+
+12. ADMIN DASHBOARD
+
+The administrator dashboard must be a complete management center.
+
+Route:
+
+/dashboard
+
+Overview
+
+Display:
+
+- Total registered users.
+- Active users.
+- Suspended users.
+- Total subscriptions.
+- Active subscriptions.
+- Expired subscriptions.
+- Total invitation campaigns.
+- Recent registrations.
+- Revenue statistics when payment integration exists.
+- Security events.
+
+User Management
+
+The administrator must be able to:
+
+- Search users.
+- View user profiles.
+- View registration dates.
+- View subscription details.
+- Assign plans.
+- Extend subscriptions.
+- Suspend accounts.
+- Reactivate accounts.
+- Set usage limits.
+- Review user activity.
+
+Subscription Management
+
+Create a full subscription manager.
+
+Campaign Management
+
+Display all platform campaigns and their statuses.
+
+Security Management
+
+Display:
+
+- Failed login attempts.
+- Blocked IP addresses.
+- Authentication events.
+- Suspicious requests.
+- Security audit logs.
+
+Allow authorized manual IP unblocking.
+
+Platform Settings
+
+Allow the administrator to configure:
+
+- Platform name.
+- Logo.
+- Favicon.
+- Landing page settings.
+- Subscription plans.
+- Telegram bot settings.
+- SMTP settings.
+- Maintenance mode.
+- Registration settings.
+
+Admin Feature Access
+
+The administrator must have access to all normal user features.
+
+The admin should be able to switch between administrative management and normal platform operations without creating a second account.
+
+---
+
+13. DATABASE ARCHITECTURE
+
+Use SQLite through DATABASE_URL.
+
+Create a normalized relational database.
+
+Suggested models:
+
+- User
+- AdminSettings
+- OAuthAccount
+- Session
+- SubscriptionPlan
+- Subscription
+- Payment
+- TelegramCommunity
+- ImportedFile
+- ImportRecord
+- InvitationCampaign
+- InvitationEvent
+- JoinRequest
+- BlockedIP
+- LoginAttempt
+- SecurityEvent
+- AuditLog
+- PlatformSettings
+
+Requirements:
+
+- Foreign keys.
+- Unique constraints.
+- Proper indexes.
+- Database transactions.
+- Data validation.
+- Referential integrity.
+- Automatic timestamps.
+- Safe database migrations.
+
+Store passwords only if a password-based authentication mechanism is added, using a strong password hashing algorithm.
+
+Never store plaintext authentication secrets.
+
+Store sensitive OAuth tokens and bot credentials securely.
+
+Never expose secrets in API responses.
+
+---
+
+14. SECURITY REQUIREMENTS
+
+Security is a fundamental requirement.
+
+Implement protection against common vulnerabilities, including:
+
+- SQL Injection.
+- Cross-Site Scripting (XSS).
+- Cross-Site Request Forgery (CSRF).
+- Server-Side Request Forgery (SSRF).
+- Broken Access Control.
+- IDOR.
+- Authentication bypass.
+- Session fixation.
+- Brute-force attacks.
+- Credential stuffing.
+- Path traversal.
+- Unsafe file uploads.
+- CSV injection.
+- HTTP header injection.
+- Open redirects.
+- Rate-limit abuse.
+
+Use:
+
+- Helmet.
+- Secure HTTP-only cookies.
+- SameSite cookie settings.
+- CSRF protection.
+- Input validation.
+- Output encoding.
+- Strict authorization middleware.
+- Secure file validation.
+- Request rate limiting.
+- Security audit logging.
+- Proper CORS configuration.
+
+Never rely exclusively on frontend validation.
+
+Every sensitive operation must be validated on the server.
+
+Implement role-based access control.
+
+Use least-privilege principles.
+
+Do not expose internal errors, stack traces, database information, or environment variables to users.
+
+---
+
+15. EMAIL SYSTEM
+
+Implement an SMTP email service.
+
+Environment variables:
+
+SMTP_HOST=
+SMTP_PORT=
+SMTP_USER=
+SMTP_PASS=
+SMTP_FROM=
+ADMIN_EMAIL=
+
+Use it for:
+
+- Administrator magic login links.
+- Subscription notifications.
+- Expiration reminders.
+- Account notifications.
+- Important security alerts.
+
+Create professional HTML email templates.
+
+Never expose SMTP credentials.
+
+---
+
+16. PROJECT STRUCTURE
+
+Use a clean and scalable project architecture.
+
+Suggested structure:
+
+project/
+client/
+src/
+components/
+layouts/
+pages/
+hooks/
+services/
+contexts/
+styles/
+assets/
+
+server/
+src/
+config/
+controllers/
+middleware/
+routes/
+services/
+integrations/
+database/
+jobs/
+utils/
+validators/
+
+prisma/
+schema.prisma/
+migrations/
+
+public/
+uploads/
+.env.example
+package.json
+README.md
+
+You may improve this structure if necessary.
+
+Keep frontend and backend responsibilities clearly separated.
+
+---
+
+17. PERFORMANCE AND RELIABILITY
+
+Requirements:
+
+- Paginate large datasets.
+- Use streaming for file exports.
+- Use efficient database queries.
+- Avoid N+1 query problems.
+- Implement proper error boundaries.
+- Handle concurrent requests safely.
+- Use background tasks without Redis.
+- Persist task states in SQLite.
+- Recover interrupted campaigns safely.
+- Prevent duplicate processing.
+- Implement graceful shutdown.
+- Add structured logging.
+- Add health-check endpoints.
+
+Do not create memory-intensive operations that could exceed AlwaysData hosting limits.
+
+---
+
+18. TESTING
+
+Write real automated tests.
+
+Include:
+
+- Authentication tests.
+- Google OAuth callback tests.
+- Admin magic-link tests.
+- IP blocking tests.
+- Authorization tests.
+- Database tests.
+- Subscription tests.
+- CSV import tests.
+- CSV export tests.
+- Telegram integration tests using mocked API responses.
+- Campaign scheduling tests.
+- Security tests.
+
+Test the application using realistic scenarios.
+
+Do not declare the project production-ready simply because the frontend renders successfully.
+
+---
+
+19. ENVIRONMENT CONFIGURATION
+
+Create a complete .env.example file.
+
+Include:
+
+NODE_ENV=production
+
+DATABASE_URL=file:./data/app.db
+
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_CALLBACK_URL=
+
+ADMIN_EMAIL=
+
+SMTP_HOST=
+SMTP_PORT=
+SMTP_USER=
+SMTP_PASS=
+SMTP_FROM=
+
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_WEBHOOK_SECRET=
+
+SESSION_SECRET=
+ENCRYPTION_KEY=
+
+IP=
+HOST=
+PORT=
+
+IMPORTANT:
+
+- Do not hardcode secrets.
+- Do not commit .env.
+- Validate required environment variables at startup.
+- Provide useful configuration error messages.
+- Create the SQLite data directory when needed.
+- Ensure database persistence across application restarts.
+
+The production PORT must always be supplied by AlwaysData.
+
+---
+
+20. ALWAYSData DEPLOYMENT
+
+Prepare the project specifically for AlwaysData.
+
+Requirements:
+
+1. Node.js LTS compatibility.
+2. Correct startup command.
+3. Correct working directory.
+4. Environment variable configuration.
+5. SQLite database persistence.
+6. SMTP configuration.
+7. Google OAuth callback configuration.
+8. Telegram webhook configuration.
+9. Production build scripts.
+10. Database migration instructions.
+
+Never bind to a fixed production port.
+
+Use the IP and PORT values supplied by AlwaysData.
+
+Document the complete deployment process.
+
+---
+
+21. DEVELOPMENT RULES
+
+These rules are mandatory:
+
+1. Build a complete working application.
+2. Do not generate a static frontend-only demo.
+3. Do not use Redis.
+4. Do not use MongoDB.
+5. Do not require MySQL.
+6. Use SQLite through DATABASE_URL.
+7. Do not hardcode production ports.
+8. Never expose administrator authentication in the public landing page.
+9. Keep user and administrator interfaces separate.
+10. Implement real database operations.
+11. Implement real authentication.
+12. Implement real subscription enforcement.
+13. Implement real CSV import and export.
+14. Implement real Telegram Bot API integration.
+15. Do not use fake statistics.
+16. Do not use fake API responses in production.
+17. Do not leave unfinished buttons.
+18. Do not leave placeholder pages.
+19. Do not silently ignore errors.
+20. Do not claim that an operation succeeded without confirmation.
+
+If an external integration requires credentials, implement the integration fully and provide a clear configuration checklist.
+
+Do not replace missing credentials with fabricated successful responses.
+
+---
+
+22. FINAL DELIVERABLES
+
+Deliver:
+
+- Complete source code.
+- Complete frontend.
+- Complete backend.
+- SQLite database schema.
+- Database migrations.
+- Authentication system.
+- Admin dashboard.
+- User dashboard.
+- Subscription system.
+- Telegram integration.
+- CSV import/export.
+- Email templates.
+- Security middleware.
+- Automated tests.
+- .env.example.
+- README.md.
+- AlwaysData deployment guide.
+
+Before finishing, perform a complete project audit.
+
+Check every route, every button, every form, every API endpoint, every database operation, and every authentication flow.
+
+Fix all discovered issues.
+
+The final result must be a cohesive, professional, maintainable SaaS application designed for real-world deployment.
+
+Start by creating the architecture and implementation plan, then build the complete application module by module.
+
+Do not stop after creating the landing page or dashboard mockups.
+
+Prioritize functional correctness, security, reliability, and professional UI quality.

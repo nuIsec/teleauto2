@@ -1,0 +1,6 @@
+{
+  "name": "TeleBridge",
+  "description": "Telegram community management platform for channel inspection, authorized CSV operations, and opt-in invitation workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

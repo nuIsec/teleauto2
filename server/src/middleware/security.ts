@@ -1,0 +1,290 @@
+import type { Request, Response, NextFunction } from 'express';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import { and, eq, gt } from 'drizzle-orm';
+import { loadConfig } from '../config/env.ts';
+import { getDatabase } from '../database/index.ts';
+import { platformSettings, sessions, users } from '../database/schema.ts';
+import { normalizeIp, sha256Hex } from '../utils/crypto.ts';
+import { isIpBlocked } from '../services/securityService.ts';
+
+export const SESSION_COOKIE_NAME = 'tb_session';
+export const OAUTH_STATE_COOKIE_NAME = 'tb_oauth_state';
+
+export interface AuthenticatedUser {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  role: 'user' | 'admin';
+  status: 'active' | 'suspended';
+}
+
+export interface RequestWithAuth extends Request {
+  authUser?: AuthenticatedUser;
+  authSessionId?: string;
+}
+
+export function createSecurityHeadersMiddleware() {
+  return helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https://lh3.googleusercontent.com'],
+        connectSrc: ["'self'"],
+        frameAncestors: ["'self'", 'https://*.google.com', 'https://aistudio.google.com'],
+      },
+    },
+    frameguard: false,
+    crossOriginEmbedderPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  });
+}
+
+export function isHttpsRequest(req: Request): boolean {
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0].trim() === 'https') {
+    return true;
+  }
+  return Boolean(req.secure);
+}
+
+export function setSessionCookie(
+  req: Request,
+  res: Response,
+  rawToken: string,
+  maxAgeMs: number,
+): void {
+  const maxAgeSec = Math.floor(maxAgeMs / 1000);
+  if (isHttpsRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`,
+    );
+  } else {
+    res.cookie(SESSION_COOKIE_NAME, rawToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: maxAgeMs,
+    });
+  }
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  if (isHttpsRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`,
+    );
+  } else {
+    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+  }
+}
+
+export function setTempCookie(
+  req: Request,
+  res: Response,
+  name: string,
+  value: string,
+  maxAgeMs: number,
+): void {
+  const maxAgeSec = Math.floor(maxAgeMs / 1000);
+  if (isHttpsRequest(req)) {
+    res.append(
+      'Set-Cookie',
+      `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`,
+    );
+  } else {
+    res.cookie(name, value, {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: maxAgeMs,
+    });
+  }
+}
+
+export function getClientIp(req: Request): string {
+  return normalizeIp(req.ip || req.socket.remoteAddress || 'unknown');
+}
+
+export function verifyCsrfOrigin(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
+  if (safeMethods.has(req.method)) {
+    next();
+    return;
+  }
+  if (req.path === '/api/telegram/webhook' || req.path === '/telegram/webhook') {
+    next();
+    return;
+  }
+
+  const origin = req.headers.origin;
+  const xRequestedWith = req.headers['x-requested-with'];
+  const hostHeader =
+    (typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : undefined) || req.headers.host;
+
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host;
+      if (hostHeader && originHost === hostHeader) {
+        next();
+        return;
+      }
+      const cfg = loadConfig();
+      if (cfg.appUrl) {
+        const appHost = new URL(cfg.appUrl).host;
+        if (originHost === appHost) {
+          next();
+          return;
+        }
+      }
+      res.status(403).json({ error: 'Cross-origin request rejected.' });
+      return;
+    } catch {
+      res.status(403).json({ error: 'Invalid origin header.' });
+      return;
+    }
+  }
+
+  if (xRequestedWith === 'XMLHttpRequest' || req.headers['content-type']?.includes('application/json')) {
+    next();
+    return;
+  }
+
+  next();
+}
+
+export const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication requests. Please wait before trying again.' },
+});
+
+export const apiRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 180,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Rate limit exceeded. Slow down requests.' },
+});
+
+export async function blockCheckMiddleware(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  if (!req.path.startsWith('/api/auth/admin')) {
+    next();
+    return;
+  }
+  const conn = getDatabase();
+  const ip = getClientIp(req);
+  if (await isIpBlocked(conn, ip)) {
+    res.status(403).json({ error: 'Access denied from this network address.' });
+    return;
+  }
+  next();
+}
+
+export function attachAuthUser(
+  req: RequestWithAuth,
+  _res: Response,
+  next: NextFunction,
+): void {
+  const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
+  if (!rawToken || typeof rawToken !== 'string') {
+    next();
+    return;
+  }
+
+  const conn = getDatabase();
+  const tokenHash = sha256Hex(rawToken);
+  const now = Date.now();
+
+  const row = conn.db
+    .select({
+      sessionId: sessions.id,
+      user: users,
+    })
+    .from(sessions)
+    .innerJoin(users, eq(sessions.userId, users.id))
+    .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)))
+    .get();
+
+  if (row) {
+    req.authSessionId = row.sessionId;
+    req.authUser = {
+      id: row.user.id,
+      email: row.user.email,
+      name: row.user.name,
+      avatarUrl: row.user.avatarUrl,
+      role: row.user.role === 'admin' ? 'admin' : 'user',
+      status: row.user.status === 'suspended' ? 'suspended' : 'active',
+    };
+  }
+  next();
+}
+
+export function requireAuth(
+  req: RequestWithAuth,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (req.authUser.status === 'suspended') {
+    res.status(403).json({ error: 'Your account has been suspended.' });
+    return;
+  }
+
+  const conn = getDatabase();
+  const settings = conn.db
+    .select()
+    .from(platformSettings)
+    .where(eq(platformSettings.id, 'default'))
+    .get();
+  if (settings?.maintenanceMode && req.authUser.role !== 'admin') {
+    res.status(503).json({
+      error: 'Platform is temporarily in maintenance mode.',
+      maintenanceMode: true,
+    });
+    return;
+  }
+
+  next();
+}
+
+export function requireAdmin(
+  req: RequestWithAuth,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (req.authUser.status === 'suspended') {
+    res.status(403).json({ error: 'Account suspended.' });
+    return;
+  }
+  if (req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator privileges required.' });
+    return;
+  }
+  next();
+}

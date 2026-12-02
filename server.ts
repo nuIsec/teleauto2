@@ -1,0 +1,145 @@
+import path from 'node:path';
+import express, { type Express } from 'express';
+import cookieParser from 'cookie-parser';
+import next from 'next';
+import { loadConfig, validateStartupConfig } from './server/src/config/env.ts';
+import { getDatabase } from './server/src/database/index.ts';
+import { CampaignWorker } from './server/src/jobs/campaignWorker.ts';
+import {
+  apiRateLimiter,
+  attachAuthUser,
+  createSecurityHeadersMiddleware,
+  verifyCsrfOrigin,
+} from './server/src/middleware/security.ts';
+import { createAdminRouter } from './server/src/routes/adminRoutes.ts';
+import { createAuthRouter } from './server/src/routes/authRoutes.ts';
+import { createPublicRouter } from './server/src/routes/publicRoutes.ts';
+import { createTelegramWebhookRouter } from './server/src/routes/telegramWebhookRoutes.ts';
+import { createUserRouter } from './server/src/routes/userRoutes.ts';
+import { logStructured } from './server/src/utils/logger.ts';
+
+export function createApiApp(): Express {
+  const cfg = loadConfig();
+  const app = express();
+
+  app.set('trust proxy', cfg.trustProxy);
+  app.disable('x-powered-by');
+
+  app.use(createSecurityHeadersMiddleware());
+  app.use('/api', cookieParser());
+  app.use('/api', express.json({ limit: '1mb' }));
+  app.use('/api', express.urlencoded({ extended: false, limit: '1mb' }));
+  app.use('/api', apiRateLimiter);
+  app.use('/api', verifyCsrfOrigin);
+  app.use('/api', attachAuthUser);
+
+  // Serve generated static visual assets cleanly
+  app.use(
+    '/src/assets/images',
+    express.static(path.resolve(process.cwd(), 'src/assets/images')),
+  );
+
+  // Mount modular REST API routers
+  app.use('/api', createPublicRouter());
+  app.use('/api', createAuthRouter());
+  app.use('/api', createTelegramWebhookRouter());
+  app.use('/api/admin', createAdminRouter());
+  app.use('/api', createUserRouter());
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      const message =
+        err instanceof Error ? err.message : 'Unexpected server error.';
+      logStructured('error', 'unhandled_express_error', { error: message });
+      if (res.headersSent) return;
+      res.status(400).json({ error: message });
+    },
+  );
+
+  return app;
+}
+
+async function main(): Promise<void> {
+  const cfg = loadConfig();
+  const validation = validateStartupConfig(cfg);
+  for (const err of validation.errors) {
+    logStructured('error', 'config_validation_error', { message: err });
+  }
+  for (const warn of validation.warnings) {
+    logStructured('warn', 'config_validation_warning', { message: warn });
+  }
+  if (validation.errors.length > 0) {
+    process.exit(1);
+  }
+
+  // Initialize SQLite database, run migrations, and seed initial plans/settings
+  const conn = getDatabase();
+
+  const dev = !cfg.isProduction;
+  const nextApp = next({ dev, hostname: cfg.host, port: cfg.port });
+  await nextApp.prepare();
+  const nextHandler = nextApp.getRequestHandler();
+
+  const app = createApiApp();
+
+  // Pass non-API routes to Next.js App Router (Express 5 regex wildcard)
+  app.all(/.*/, (req, res) => {
+    void nextHandler(req, res);
+  });
+
+  const worker = new CampaignWorker(conn);
+  worker.start(1500);
+
+  const server = app.listen(cfg.port, cfg.host, () => {
+    logStructured('info', 'server_listening', {
+      host: cfg.host,
+      port: cfg.port,
+      nodeEnv: cfg.nodeEnv,
+      databasePath: conn.dbPath,
+    });
+  });
+
+  const shutdown = async (signal: string) => {
+    logStructured('info', 'graceful_shutdown_start', { signal });
+    await worker.stop();
+    server.close(() => {
+      try {
+        conn.sqlite.close();
+      } catch {
+        // ignore close error
+      }
+      logStructured('info', 'graceful_shutdown_complete', { signal });
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
+  });
+}
+
+// Only boot the HTTP server when invoked directly as entrypoint
+const isDirectExecution =
+  process.argv[1] &&
+  (process.argv[1].endsWith('server.ts') || process.argv[1].endsWith('server.js'));
+
+if (isDirectExecution) {
+  void main().catch((err) => {
+    logStructured('error', 'fatal_startup_error', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    process.exit(1);
+  });
+}
