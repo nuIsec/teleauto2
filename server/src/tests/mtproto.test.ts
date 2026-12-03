@@ -89,7 +89,12 @@ function createMockMtprotoClient(
   destroyCalls: number;
   logOutCalls: number;
 } {
-  const state = {
+  const state: MtprotoClientLike & {
+    connectCalls: number;
+    disconnectCalls: number;
+    destroyCalls: number;
+    logOutCalls: number;
+  } = {
     connectCalls: 0,
     disconnectCalls: 0,
     destroyCalls: 0,
@@ -111,13 +116,21 @@ function createMockMtprotoClient(
         ? overrides.checkAuthorization()
         : true;
     },
-    async sendCode(apiCredentials, phoneNumber, forceSMS) {
+    async sendCode(
+      apiCredentials: { apiId: number; apiHash: string },
+      phoneNumber: string,
+      forceSMS?: boolean,
+    ) {
       if (overrides.sendCode) {
         return overrides.sendCode(apiCredentials, phoneNumber, forceSMS);
       }
       return { phoneCodeHash: 'hash_test_123', isCodeViaApp: true };
     },
-    async signIn(phoneNumber, phoneCodeHash, phoneCode) {
+    async signIn(
+      phoneNumber: string,
+      phoneCodeHash: string,
+      phoneCode: string,
+    ) {
       if (overrides.signIn) {
         return overrides.signIn(phoneNumber, phoneCodeHash, phoneCode);
       }
