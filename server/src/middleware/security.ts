@@ -33,7 +33,7 @@ export function createSecurityHeadersMiddleware() {
         scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
-        imgSrc: ["'self'", 'data:', 'blob:', 'https://lh3.googleusercontent.com'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
         connectSrc: ["'self'"],
         frameAncestors: ["'self'", 'https://*.google.com', 'https://aistudio.google.com'],
       },
@@ -149,10 +149,10 @@ export function verifyCsrfOrigin(
           return;
         }
       }
-      res.status(403).json({ error: 'Cross-origin request rejected.' });
+      res.status(403).json({ error: 'Invalid request.' });
       return;
     } catch {
-      res.status(403).json({ error: 'Invalid origin header.' });
+      res.status(403).json({ error: 'Invalid request.' });
       return;
     }
   }
@@ -170,7 +170,7 @@ export const authRateLimiter = rateLimit({
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Too many authentication requests. Please wait before trying again.' },
+  message: { error: 'Unable to complete this request right now. Please try again later.' },
 });
 
 export const apiRateLimiter = rateLimit({
@@ -178,7 +178,7 @@ export const apiRateLimiter = rateLimit({
   max: 180,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Rate limit exceeded. Slow down requests.' },
+  message: { error: 'Please wait a moment before sending more requests.' },
 });
 
 export async function blockCheckMiddleware(
@@ -193,7 +193,15 @@ export async function blockCheckMiddleware(
   const conn = getDatabase();
   const ip = getClientIp(req);
   if (await isIpBlocked(conn, ip)) {
-    res.status(403).json({ error: 'Access denied from this network address.' });
+    if (req.path.endsWith('/verify')) {
+      res.redirect('/login-admin?error=invalid_or_expired');
+      return;
+    }
+    res.json({
+      ok: true,
+      message:
+        'If the submitted address is authorized, a verification link has been sent.',
+    });
     return;
   }
   next();

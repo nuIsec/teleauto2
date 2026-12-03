@@ -112,11 +112,11 @@ export function MtprotoAccountSection() {
     } catch (err) {
       notify({
         variant: 'error',
-        title: 'Unable to start MTProto authentication',
+        title: 'Unable to start verification',
         description:
           err instanceof ApiError
             ? err.message
-            : 'Verify TELEGRAM_API_ID and TELEGRAM_API_HASH configuration.',
+            : 'Telegram account linking is not currently available.',
       });
     } finally {
       setSubmitting(false);
@@ -145,7 +145,7 @@ export function MtprotoAccountSection() {
       notify({
         variant: 'success',
         title: 'Telegram account linked',
-        description: 'Your MTProto session is encrypted at rest and scoped to your user account.',
+        description: 'Your Telegram account is now connected to your workspace.',
       });
     } catch (err) {
       notify({
@@ -168,8 +168,8 @@ export function MtprotoAccountSection() {
       await loadStatus();
       notify({
         variant: 'success',
-        title: 'MTProto connection verified',
-        description: 'Encrypted session connected cleanly to Telegram.',
+        title: 'Connection verified',
+        description: 'Your Telegram account connection is active.',
       });
     } catch (err) {
       await loadStatus();
@@ -193,8 +193,8 @@ export function MtprotoAccountSection() {
       await loadStatus();
       notify({
         variant: 'info',
-        title: 'MTProto session revoked',
-        description: 'Encrypted credentials scrubbed and session deactivated.',
+        title: 'Account session removed',
+        description: 'The connected Telegram session has been deactivated.',
       });
     } catch (err) {
       notify({
@@ -233,32 +233,32 @@ export function MtprotoAccountSection() {
   const activeAccount = accounts.find((a) => a.accountStatus === 'active');
 
   return (
-    <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-6 space-y-5">
+    <div className="space-y-5 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="font-display text-base font-semibold text-white">
-            Authorized Telegram Account (MTProto)
+          <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
+            Connected Telegram Account
           </h2>
-          <p className="mt-1 text-xs text-zinc-400">
-            Separate from the Bot API service. Sessions are encrypted at rest with the server key and isolated to your account.
+          <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+            Link an authorized Telegram account through official phone verification.
           </p>
         </div>
         <span
           className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ${
             configured
-              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-              : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
+              ? 'border border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+              : 'border border-zinc-200 bg-zinc-100 text-zinc-600 dark:border-white/10 dark:bg-zinc-800/80 dark:text-zinc-400'
           }`}
         >
           <KeyRound className="h-3.5 w-3.5" />
-          {configured ? 'MTProto Ready' : 'Env Credentials Unset'}
+          {configured ? 'Available' : 'Unavailable'}
         </span>
       </div>
 
       {loading ? (
-        <div className="flex items-center gap-2 text-xs text-zinc-400">
-          <Loader2 className="h-4 w-4 animate-spin text-blue-400" />
-          <span>Checking MTProto session status...</span>
+        <div className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+          <Loader2 className="h-4 w-4 animate-spin text-blue-500 dark:text-blue-400" />
+          <span>Checking Telegram account status...</span>
         </div>
       ) : (
         <>
@@ -269,14 +269,14 @@ export function MtprotoAccountSection() {
                 return (
                   <div
                     key={acc.id}
-                    className="rounded-xl border border-white/[0.06] bg-[#09090B] p-4 space-y-3"
+                    className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-white/[0.06] dark:bg-[#09090B]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <p className="text-sm font-medium text-white">
+                        <p className="text-sm font-medium text-zinc-950 dark:text-white">
                           {acc.telegramFirstName || 'Telegram Account'}{' '}
                           {acc.telegramUsername ? (
-                            <span className="font-mono-tabular text-xs text-blue-400">
+                            <span className="font-mono-tabular text-xs text-blue-600 dark:text-blue-400">
                               {acc.telegramUsername}
                             </span>
                           ) : null}
@@ -286,8 +286,8 @@ export function MtprotoAccountSection() {
                           <span
                             className={
                               acc.accountStatus === 'active'
-                                ? 'text-emerald-400 capitalize'
-                                : 'text-rose-400 capitalize'
+                                ? 'capitalize text-emerald-600 dark:text-emerald-400'
+                                : 'capitalize text-rose-600 dark:text-rose-400'
                             }
                           >
                             {acc.accountStatus}
@@ -297,7 +297,7 @@ export function MtprotoAccountSection() {
                             : ''}
                         </p>
                         {acc.revokedReason && (
-                          <p className="mt-1 text-[11px] text-zinc-400">
+                          <p className="mt-1 text-[11px] text-zinc-600 dark:text-zinc-400">
                             {acc.revokedReason}
                           </p>
                         )}
@@ -310,7 +310,7 @@ export function MtprotoAccountSection() {
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleVerifyConnection(acc.id)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#141418] px-3 py-1.5 text-zinc-200 hover:bg-white/[0.08] disabled:opacity-60"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-60 dark:border-white/10 dark:bg-[#141418] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
                             >
                               {isBusy ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -323,7 +323,7 @@ export function MtprotoAccountSection() {
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleRevoke(acc.id)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-amber-300 hover:bg-amber-500/20 disabled:opacity-60"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-amber-700 hover:bg-amber-500/20 disabled:opacity-60 dark:text-amber-300"
                             >
                               <ShieldOff className="h-3.5 w-3.5" />
                               <span>Revoke</span>
@@ -334,7 +334,7 @@ export function MtprotoAccountSection() {
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleDisconnect(acc.id)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-rose-300 hover:bg-rose-500/20 disabled:opacity-60"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-rose-700 hover:bg-rose-500/20 disabled:opacity-60 dark:text-rose-300"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>Disconnect</span>
@@ -348,11 +348,8 @@ export function MtprotoAccountSection() {
           )}
 
           {!configured && !activeAccount && (
-            <div className="rounded-xl border border-white/[0.06] bg-[#09090B] p-4 text-xs text-zinc-400">
-              To link an authorized Telegram user account via MTProto, configure{' '}
-              <code className="text-zinc-200">TELEGRAM_API_ID</code> and{' '}
-              <code className="text-zinc-200">TELEGRAM_API_HASH</code> from{' '}
-              <span className="text-zinc-200">my.telegram.org/apps</span> in your server environment. Credentials are never exposed to the browser.
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600 dark:border-white/[0.06] dark:bg-[#09090B] dark:text-zinc-400">
+              Telegram account linking is not currently enabled on this workspace.
             </div>
           )}
 
@@ -361,7 +358,7 @@ export function MtprotoAccountSection() {
               <div>
                 <label
                   htmlFor="mtproto-phone"
-                  className="block text-xs font-medium text-zinc-300"
+                  className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
                 >
                   Telegram Phone Number (International Format)
                 </label>
@@ -372,19 +369,19 @@ export function MtprotoAccountSection() {
                   value={phoneNumber}
                   onChange={(e) => setPhoneNumber(e.target.value)}
                   placeholder="+15551234567"
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 placeholder-zinc-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white dark:placeholder-zinc-600"
                 />
               </div>
 
-              <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
+              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-700 dark:text-zinc-300">
                 <input
                   type="checkbox"
                   checked={explicitAuthorization}
                   onChange={(e) => setExplicitAuthorization(e.target.checked)}
-                  className="mt-0.5 rounded border-white/20 bg-[#09090B]"
+                  className="mt-0.5 rounded border-zinc-300 bg-white dark:border-white/20 dark:bg-[#09090B]"
                 />
                 <span>
-                  I explicitly authorize TeleBridge to initiate Telegram&apos;s official MTProto sign-in flow for this account. Accounts with cloud 2FA passwords are never prompted over web channels.
+                  I explicitly authorize {`TeleBridge`} to initiate Telegram&apos;s official verification sign-in flow for this account.
                 </span>
               </label>
 
@@ -405,14 +402,14 @@ export function MtprotoAccountSection() {
 
           {configured && !activeAccount && challenge && (
             <form onSubmit={handleVerifyAuth} className="space-y-4">
-              <div className="rounded-xl border border-blue-500/20 bg-blue-500/5 p-3 text-xs text-blue-200">
+              <div className="rounded-xl border border-blue-500/20 bg-blue-500/5 p-3 text-xs text-blue-700 dark:text-blue-200">
                 Verification code requested. Enter the official code sent to your Telegram app or SMS before expiration.
               </div>
 
               <div>
                 <label
                   htmlFor="mtproto-code"
-                  className="block text-xs font-medium text-zinc-300"
+                  className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
                 >
                   Telegram Verification Code
                 </label>
@@ -425,19 +422,19 @@ export function MtprotoAccountSection() {
                   value={verificationCode}
                   onChange={(e) => setVerificationCode(e.target.value)}
                   placeholder="12345"
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3.5 py-2.5 font-mono-tabular text-sm text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 font-mono-tabular text-sm text-zinc-950 placeholder-zinc-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white dark:placeholder-zinc-600"
                 />
               </div>
 
-              <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
+              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-700 dark:text-zinc-300">
                 <input
                   type="checkbox"
                   checked={confirmAccountLink}
                   onChange={(e) => setConfirmAccountLink(e.target.checked)}
-                  className="mt-0.5 rounded border-white/20 bg-[#09090B]"
+                  className="mt-0.5 rounded border-zinc-300 bg-white dark:border-white/20 dark:bg-[#09090B]"
                 />
                 <span>
-                  I confirm linking this Telegram account to my workspace. Session data is encrypted at rest and never exposed.
+                  I confirm linking this Telegram account to my workspace.
                 </span>
               </label>
 
@@ -461,7 +458,7 @@ export function MtprotoAccountSection() {
                     setVerificationCode('');
                     setConfirmAccountLink(false);
                   }}
-                  className="rounded-xl border border-white/10 px-3.5 py-2 text-xs text-zinc-300 hover:bg-white/5"
+                  className="rounded-xl border border-zinc-200 px-3.5 py-2 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/5"
                 >
                   Cancel
                 </button>

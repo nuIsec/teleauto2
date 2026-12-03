@@ -35,10 +35,16 @@ export function createApiApp(): Express {
   app.use('/api', verifyCsrfOrigin);
   app.use('/api', attachAuthUser);
 
-  // Serve generated static visual assets cleanly
+  // Serve generated and uploaded static visual assets cleanly
   app.use(
     '/src/assets/images',
     express.static(path.resolve(process.cwd(), 'src/assets/images')),
+  );
+  app.use(
+    '/uploads',
+    express.static(path.resolve(process.cwd(), 'data/uploads'), {
+      maxAge: '7d',
+    }),
   );
 
   // Mount modular REST API routers

@@ -384,6 +384,15 @@ export function createAuthRouter(): Router {
     const conn = getDatabase();
     const cfg = loadConfig();
     const integrations = getIntegrationStatus(cfg);
+    const platform = conn.db
+      .select()
+      .from(platformSettings)
+      .where(eq(platformSettings.id, 'default'))
+      .get();
+    const brand = {
+      platformName: platform?.platformName || 'TeleBridge',
+      logoUrl: platform?.logoUrl || '',
+    };
 
     if (!req.authUser) {
       res.json({
@@ -391,7 +400,10 @@ export function createAuthRouter(): Router {
         user: null,
         subscription: null,
         usage: null,
-        integrations,
+        brand,
+        integrations: {
+          googleOAuthConfigured: integrations.googleOAuthConfigured,
+        },
       });
       return;
     }
@@ -404,7 +416,11 @@ export function createAuthRouter(): Router {
       user: req.authUser,
       subscription,
       usage,
-      integrations,
+      brand,
+      integrations:
+        req.authUser.role === 'admin'
+          ? integrations
+          : { googleOAuthConfigured: integrations.googleOAuthConfigured },
     });
   });
 
@@ -550,7 +566,11 @@ export function createAuthRouter(): Router {
       const userAgent = req.headers['user-agent'];
 
       if (await isIpBlocked(conn, ip)) {
-        res.status(403).json({ error: 'Access denied from this network address.' });
+        res.json({
+          ok: true,
+          message:
+            'If the submitted address is authorized, a verification link has been sent.',
+        });
         return;
       }
 
@@ -572,8 +592,7 @@ export function createAuthRouter(): Router {
 
       if (!configuredAdminEmail) {
         res.status(503).json({
-          error:
-            'Administrator access is not configured on this server (ADMIN_EMAIL is missing).',
+          error: 'Administrator sign-in is currently unavailable.',
         });
         return;
       }
@@ -616,14 +635,12 @@ export function createAuthRouter(): Router {
             },
             smtpOverride,
           );
-          res.status(403).json({ error: 'Access denied from this network address.' });
-          return;
         }
 
         res.json({
           ok: true,
           message:
-            'If the submitted address is authorized, a single-use verification link has been sent.',
+            'If the submitted address is authorized, a verification link has been sent.',
         });
         return;
       }
@@ -692,8 +709,7 @@ export function createAuthRouter(): Router {
 
       if (!mailResult.sent) {
         res.status(503).json({
-          error:
-            'SMTP email delivery is not configured or failed. Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM.',
+          error: 'Email delivery is currently unavailable. Please check your mail configuration.',
         });
         return;
       }
@@ -701,7 +717,7 @@ export function createAuthRouter(): Router {
       res.json({
         ok: true,
         message:
-          'If the submitted address is authorized, a single-use verification link has been sent.',
+          'If the submitted address is authorized, a verification link has been sent.',
       });
     },
   );
@@ -716,7 +732,7 @@ export function createAuthRouter(): Router {
       const userAgent = req.headers['user-agent'];
 
       if (await isIpBlocked(conn, ip)) {
-        res.status(403).send('Access denied.');
+        res.redirect('/login-admin?error=invalid_or_expired');
         return;
       }
 

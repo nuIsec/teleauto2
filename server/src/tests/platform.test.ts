@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm';
 import {
   createDatabaseConnection,
   generateId,
+  getDatabase,
   runMigrations,
   seedInitialData,
 } from '../database/index.ts';
@@ -17,6 +18,7 @@ import {
   importedFiles,
   importRecords,
   invitationCampaigns,
+  sessions,
   subscriptions,
   telegramApiLogs,
   telegramCommunities,
@@ -83,6 +85,9 @@ test('CSV parser validates numeric IDs, detects duplicates, and blocks formula i
   assert.equal(report.validRows, 3);
   assert.equal(report.duplicateRows, 1);
   assert.equal(report.invalidRows, 3);
+  const formulaRow = report.rows.find((r) => r.rawValue.startsWith('=CMD'));
+  assert.ok(formulaRow && !formulaRow.isValid);
+  assert.equal(/formula|xss|blocked/i.test(formulaRow.validationError || ''), false);
 });
 
 test('CSV exporter produces strict UTF-8 numeric-only ids.csv without duplicates or metadata', () => {
@@ -479,7 +484,9 @@ test('CampaignWorker processes eligible CSV records without duplicates and compl
 test('Express API enforces authentication, RBAC, and safe unconfigured OAuth responses', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telebridge-http-'));
   const prevDbUrl = process.env.DATABASE_URL;
+  const prevAdminEmail = process.env.ADMIN_EMAIL;
   process.env.DATABASE_URL = `file:${path.join(tmpDir, 'http.db')}`;
+  process.env.ADMIN_EMAIL = 'real-admin@example.com';
 
   const app = createApiApp();
   const server = http.createServer(app);
@@ -507,12 +514,99 @@ test('Express API enforces authentication, RBAC, and safe unconfigured OAuth res
     const landingJson = (await publicRes.json()) as Record<string, unknown>;
     assert.equal('adminEmail' in landingJson, false);
     assert.ok(Array.isArray(landingJson.plans));
+
+    // Unauthenticated /api/auth/me exposes brand info but hides internal integration status flags
+    const meRes = await fetch(`${baseUrl}/api/auth/me`);
+    assert.equal(meRes.status, 200);
+    const meJson = (await meRes.json()) as {
+      authenticated: boolean;
+      brand: { platformName: string; logoUrl: string };
+      integrations: Record<string, boolean>;
+    };
+    assert.equal(meJson.authenticated, false);
+    assert.equal(meJson.brand.platformName, 'TeleBridge');
+    assert.equal('telegramBotConfigured' in meJson.integrations, false);
+
+    // Trigger IP block silently (4 invalid attempts) + verify 5th request never reveals block/ban
+    for (let i = 0; i < 5; i += 1) {
+      const attemptRes = await fetch(`${baseUrl}/api/auth/admin/request-link`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ email: 'attacker@example.com' }),
+      });
+      assert.equal(attemptRes.status, 200);
+      const attemptBody = (await attemptRes.json()) as { ok: boolean; message: string };
+      assert.equal(/block|ban|rate/i.test(attemptBody.message), false);
+    }
+
+    // Seed admin session to verify combined logo upload & PATCH logo URL validation
+    const conn = getDatabase();
+    const now = Date.now();
+    const adminId = generateId('usr');
+    const adminToken = generateSecureToken(24);
+    conn.db
+      .insert(users)
+      .values({
+        id: adminId,
+        email: 'admin-logo@example.com',
+        name: 'Admin Logo',
+        role: 'admin',
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    conn.db
+      .insert(sessions)
+      .values({
+        id: generateId('ses'),
+        userId: adminId,
+        tokenHash: sha256Hex(adminToken),
+        expiresAt: now + 3600_000,
+        createdAt: now,
+      })
+      .run();
+
+    // Minimal 1x1 valid PNG bytes
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    );
+    const fd = new FormData();
+    fd.append('logo', new Blob([pngBytes], { type: 'image/png' }), 'brand.png');
+
+    const uploadRes = await fetch(`${baseUrl}/api/admin/settings/logo`, {
+      method: 'POST',
+      headers: {
+        Cookie: `tb_session=${adminToken}`,
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: fd,
+    });
+    assert.equal(uploadRes.status, 200);
+    const uploadJson = (await uploadRes.json()) as { ok: boolean; logoUrl: string };
+    assert.ok(uploadJson.logoUrl.startsWith('/uploads/site-logo-'));
+    assert.ok(uploadJson.logoUrl.endsWith('.png'));
+
+    // Cleanup uploaded file from data/uploads
+    const uploadedPath = path.resolve(process.cwd(), 'data', uploadJson.logoUrl.replace(/^\//, ''));
+    if (fs.existsSync(uploadedPath)) {
+      fs.unlinkSync(uploadedPath);
+    }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (prevDbUrl === undefined) {
       delete process.env.DATABASE_URL;
     } else {
       process.env.DATABASE_URL = prevDbUrl;
+    }
+    if (prevAdminEmail === undefined) {
+      delete process.env.ADMIN_EMAIL;
+    } else {
+      process.env.ADMIN_EMAIL = prevAdminEmail;
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

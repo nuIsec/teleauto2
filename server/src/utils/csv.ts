@@ -89,7 +89,7 @@ export function parseCsvIdentifiers(content: string): CsvImportReport {
         normalizedId: null,
         isValid: false,
         isDuplicate: false,
-        validationError: 'Blocked potentially unsafe formula prefix',
+        validationError: 'Must be a 5-20 digit numeric Telegram ID',
       });
       continue;
     }

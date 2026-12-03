@@ -20,9 +20,9 @@ export function GoogleSignInButton({
     if (!configured) {
       notify({
         variant: 'info',
-        title: 'Google OAuth configuration required',
+        title: 'Google sign-in unavailable',
         description:
-          'Configure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_CALLBACK_URL on the server to enable Google sign-in.',
+          'Google sign-in is temporarily unavailable. Please try again later.',
       });
       return;
     }
@@ -32,8 +32,8 @@ export function GoogleSignInButton({
 
   const baseClasses =
     variant === 'primary'
-      ? 'bg-white text-zinc-950 hover:bg-zinc-200 border border-white/10'
-      : 'bg-[#16161B] text-zinc-100 hover:bg-[#1E1E24] border border-white/10';
+      ? 'bg-zinc-950 text-white hover:bg-zinc-800 border border-zinc-900/10 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 dark:border-white/10'
+      : 'bg-white text-zinc-900 hover:bg-zinc-100 border border-zinc-200 shadow-xs dark:bg-[#16161B] dark:text-zinc-100 dark:hover:bg-[#1E1E24] dark:border-white/10 dark:shadow-none';
 
   return (
     <button

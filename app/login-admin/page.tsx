@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowRight, Loader2, Mail, ShieldAlert } from 'lucide-react';
+import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { ApiError, apiRequest } from '@/lib/api';
 
 export default function HiddenAdminLoginPage() {
@@ -57,17 +58,20 @@ export default function HiddenAdminLoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#09090B] px-6 py-12 text-zinc-100">
+    <div className="relative flex min-h-screen items-center justify-center bg-[#F8FAFC] px-6 py-12 text-zinc-900 dark:bg-[#09090B] dark:text-zinc-100">
+      <div className="absolute right-6 top-6">
+        <ThemeToggle />
+      </div>
       <motion.div
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-sm rounded-2xl border border-white/[0.08] bg-[#111114] p-7"
+        className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-7 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none"
       >
-        <h1 className="font-display text-lg font-semibold tracking-tight text-white">
+        <h1 className="font-display text-lg font-semibold tracking-tight text-zinc-950 dark:text-white">
           Administrator Sign-In
         </h1>
-        <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+        <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
           Enter your configured administrator email to receive a single-use verification link.
         </p>
 
@@ -75,12 +79,12 @@ export default function HiddenAdminLoginPage() {
           <div>
             <label
               htmlFor="admin-email"
-              className="block text-xs font-medium text-zinc-300"
+              className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
               Email Address
             </label>
             <div className="relative mt-1.5">
-              <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+              <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
               <input
                 id="admin-email"
                 type="email"
@@ -89,7 +93,7 @@ export default function HiddenAdminLoginPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="admin@example.com"
-                className="w-full rounded-xl border border-white/10 bg-[#09090B] py-2.5 pl-9 pr-3 text-sm text-white placeholder-zinc-600 focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-xl border border-zinc-200 bg-zinc-50 py-2.5 pl-9 pr-3 text-sm text-zinc-950 placeholder-zinc-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white dark:placeholder-zinc-600"
               />
             </div>
           </div>
@@ -115,12 +119,12 @@ export default function HiddenAdminLoginPage() {
             role="status"
             className={`mt-4 flex items-start gap-2.5 rounded-xl border p-3 text-xs leading-relaxed ${
               feedback.type === 'error'
-                ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
-                : 'border-blue-500/30 bg-blue-500/10 text-blue-200'
+                ? 'border-rose-500/30 bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-200'
+                : 'border-blue-500/30 bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-200'
             }`}
           >
             {feedback.type === 'error' && (
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
             )}
             <span>{feedback.text}</span>
           </div>

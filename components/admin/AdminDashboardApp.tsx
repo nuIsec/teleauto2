@@ -18,11 +18,14 @@ import {
   ShieldAlert,
   Trash2,
   Unlock,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
 import { useToast } from '@/components/providers/ToastProvider';
 import { DashShell, type NavItem } from '@/components/dash/DashShell';
+import { BrandMark } from '@/components/ui/BrandMark';
+import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import type { AuthUser, SubscriptionSummary } from '@/components/dash/types';
 import { ApiError, apiRequest, formatCurrency, formatDate, formatDateTime } from '@/lib/api';
 
@@ -209,6 +212,11 @@ export function AdminDashboardApp() {
     smtpFrom: '',
   });
   const [savingSettings, setSavingSettings] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [brand, setBrand] = useState<{ platformName: string; logoUrl: string }>({
+    platformName: 'TeleBridge',
+    logoUrl: '',
+  });
 
   const loadAdminData = useCallback(async (searchQuery = '') => {
     try {
@@ -286,6 +294,10 @@ export function AdminDashboardApp() {
         ...prev,
         ...st.settings,
       }));
+      setBrand({
+        platformName: st.settings.platformName || 'TeleBridge',
+        logoUrl: st.settings.logoUrl || '',
+      });
     } catch {
       // ignore if unauthorized
     }
@@ -295,10 +307,17 @@ export function AdminDashboardApp() {
     apiRequest<{
       authenticated: boolean;
       user: AuthUser | null;
+      brand?: { platformName: string; logoUrl: string };
       integrations?: Record<string, boolean>;
     }>('/api/auth/me')
       .then((res) => {
         setIntegrations(res.integrations || {});
+        if (res.brand) {
+          setBrand({
+            platformName: res.brand.platformName || 'TeleBridge',
+            logoUrl: res.brand.logoUrl || '',
+          });
+        }
         if (res.authenticated && res.user) {
           setUser(res.user);
           if (res.user.role === 'admin') {
@@ -428,6 +447,10 @@ export function AdminDashboardApp() {
         method: 'PATCH',
         body: JSON.stringify(settingsForm),
       });
+      setBrand({
+        platformName: settingsForm.platformName || 'TeleBridge',
+        logoUrl: settingsForm.logoUrl || '',
+      });
       notify({ variant: 'success', title: 'Platform settings saved' });
     } catch (err) {
       notify({
@@ -437,6 +460,56 @@ export function AdminDashboardApp() {
       });
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleUploadSiteLogo = async (file: File) => {
+    setUploadingLogo(true);
+    try {
+      const formData = new FormData();
+      formData.append('logo', file);
+      const res = await apiRequest<{ ok: boolean; logoUrl: string }>(
+        '/api/admin/settings/logo',
+        {
+          method: 'POST',
+          body: formData,
+        },
+      );
+      setSettingsForm((prev) => ({ ...prev, logoUrl: res.logoUrl }));
+      setBrand((prev) => ({ ...prev, logoUrl: res.logoUrl }));
+      notify({
+        variant: 'success',
+        title: 'Site logo updated',
+        description: 'The new combined logo is live across the platform.',
+      });
+    } catch (err) {
+      notify({
+        variant: 'error',
+        title: 'Logo upload failed',
+        description:
+          err instanceof ApiError ? err.message : 'Unable to upload logo image.',
+      });
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const handleResetSiteLogo = async () => {
+    const nextForm = { ...settingsForm, logoUrl: '' };
+    setSettingsForm(nextForm);
+    setBrand((prev) => ({ ...prev, logoUrl: '' }));
+    try {
+      await apiRequest('/api/admin/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(nextForm),
+      });
+      notify({ variant: 'info', title: 'Restored default combined logo' });
+    } catch {
+      notify({
+        variant: 'info',
+        title: 'Logo cleared',
+        description: 'Click Save Platform Settings to apply changes.',
+      });
     }
   };
 
@@ -455,7 +528,7 @@ export function AdminDashboardApp() {
       notify({
         variant: 'error',
         title: 'Bot connection failed',
-        description: err instanceof ApiError ? err.message : 'Check TELEGRAM_BOT_TOKEN.',
+        description: err instanceof ApiError ? err.message : 'Unable to connect to Telegram.',
       });
     }
   };
@@ -502,7 +575,7 @@ export function AdminDashboardApp() {
 
   if (authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090B]">
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] dark:bg-[#09090B]">
         <Loader2 className="h-6 w-6 animate-spin text-blue-500" />
       </div>
     );
@@ -510,12 +583,15 @@ export function AdminDashboardApp() {
 
   if (!user || user.role !== 'admin') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#09090B] px-6 text-zinc-100">
-        <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#111114] p-8 text-center">
-          <h1 className="font-display text-lg font-semibold text-white">
+      <div className="relative flex min-h-screen items-center justify-center bg-[#F8FAFC] px-6 text-zinc-900 dark:bg-[#09090B] dark:text-zinc-100">
+        <div className="absolute right-6 top-6">
+          <ThemeToggle />
+        </div>
+        <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-8 text-center shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+          <h1 className="font-display text-lg font-semibold text-zinc-950 dark:text-white">
             Administrator Access Required
           </h1>
-          <p className="mt-2 text-sm text-zinc-400">
+          <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
             This management console is restricted to verified platform administrators.
           </p>
           <div className="mt-6 flex justify-center gap-4 text-xs">
@@ -527,7 +603,7 @@ export function AdminDashboardApp() {
             </Link>
             <Link
               href="/"
-              className="rounded-xl border border-white/10 px-4 py-2 font-medium text-zinc-300 hover:text-white"
+              className="rounded-xl border border-zinc-200 px-4 py-2 font-medium text-zinc-700 hover:text-zinc-950 dark:border-white/10 dark:text-zinc-300 dark:hover:text-white"
             >
               Return Home
             </Link>
@@ -542,7 +618,8 @@ export function AdminDashboardApp() {
 
   return (
     <DashShell
-      title="Admin Console"
+      title={brand.platformName}
+      logoUrl={brand.logoUrl}
       breadcrumb={`Administration / ${activeLabel}`}
       navItems={ADMIN_NAV_ITEMS}
       activeNav={activeNav}
@@ -555,41 +632,41 @@ export function AdminDashboardApp() {
       {/* 1. Overview */}
       {activeNav === 'overview' && overview && (
         <div className="space-y-6">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-white">
             Platform Operations Overview
           </h1>
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5">
-              <p className="text-xs text-zinc-400">Registered Users</p>
-              <p className="mt-2 font-mono-tabular text-2xl font-semibold text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Registered Users</p>
+              <p className="mt-2 font-mono-tabular text-2xl font-semibold text-zinc-950 dark:text-white">
                 {overview.metrics.totalUsers}
               </p>
               <p className="mt-1 text-xs text-zinc-500">
                 {overview.metrics.activeUsers} active · {overview.metrics.suspendedUsers} suspended
               </p>
             </div>
-            <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5">
-              <p className="text-xs text-zinc-400">Subscriptions</p>
-              <p className="mt-2 font-mono-tabular text-2xl font-semibold text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Subscriptions</p>
+              <p className="mt-2 font-mono-tabular text-2xl font-semibold text-zinc-950 dark:text-white">
                 {overview.metrics.activeSubscriptions}
               </p>
               <p className="mt-1 text-xs text-zinc-500">
                 {overview.metrics.totalSubscriptions} total · {overview.metrics.expiredSubscriptions} expired
               </p>
             </div>
-            <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5">
-              <p className="text-xs text-zinc-400">Invitation Campaigns</p>
-              <p className="mt-2 font-mono-tabular text-2xl font-semibold text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Invitation Campaigns</p>
+              <p className="mt-2 font-mono-tabular text-2xl font-semibold text-zinc-950 dark:text-white">
                 {overview.metrics.totalCampaigns}
               </p>
               <p className="mt-1 text-xs text-zinc-500">
                 Revenue: {formatCurrency(overview.metrics.totalRevenueCents)}
               </p>
             </div>
-            <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5">
-              <p className="text-xs text-zinc-400">Blocked IP Addresses</p>
-              <p className="mt-2 font-mono-tabular text-2xl font-semibold text-rose-400">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Blocked IP Addresses</p>
+              <p className="mt-2 font-mono-tabular text-2xl font-semibold text-rose-600 dark:text-rose-400">
                 {overview.metrics.activeBlockedIps}
               </p>
               <p className="mt-1 text-xs text-zinc-500">
@@ -599,8 +676,8 @@ export function AdminDashboardApp() {
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">
-            <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5">
-              <h2 className="font-display text-sm font-semibold text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+              <h2 className="font-display text-sm font-semibold text-zinc-950 dark:text-white">
                 Recent Registrations
               </h2>
               <div className="mt-4 space-y-2.5">
@@ -612,13 +689,13 @@ export function AdminDashboardApp() {
                   overview.recentRegistrations.map((u) => (
                     <div
                       key={u.id}
-                      className="flex items-center justify-between border-b border-white/[0.05] pb-2 text-xs"
+                      className="flex items-center justify-between border-b border-zinc-200 pb-2 text-xs dark:border-white/[0.05]"
                     >
                       <div>
-                        <p className="font-medium text-zinc-100">{u.name}</p>
+                        <p className="font-medium text-zinc-900 dark:text-zinc-100">{u.name}</p>
                         <p className="text-zinc-500">{u.email}</p>
                       </div>
-                      <span className="font-mono-tabular text-zinc-400">
+                      <span className="font-mono-tabular text-zinc-500 dark:text-zinc-400">
                         {formatDate(u.createdAt)}
                       </span>
                     </div>
@@ -627,8 +704,8 @@ export function AdminDashboardApp() {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5">
-              <h2 className="font-display text-sm font-semibold text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+              <h2 className="font-display text-sm font-semibold text-zinc-950 dark:text-white">
                 Recent Security Events
               </h2>
               <div className="mt-4 space-y-2.5">
@@ -640,17 +717,17 @@ export function AdminDashboardApp() {
                   overview.recentSecurityEvents.map((ev) => (
                     <div
                       key={ev.id}
-                      className="flex items-center justify-between border-b border-white/[0.05] pb-2 text-xs"
+                      className="flex items-center justify-between border-b border-zinc-200 pb-2 text-xs dark:border-white/[0.05]"
                     >
                       <div>
-                        <p className="font-medium text-zinc-100">
+                        <p className="font-medium text-zinc-900 dark:text-zinc-100">
                           {ev.eventType.replace(/_/g, ' ')}
                         </p>
                         <p className="font-mono-tabular text-zinc-500">
                           {ev.ipAddress || '—'} · {ev.severity}
                         </p>
                       </div>
-                      <span className="font-mono-tabular text-zinc-400">
+                      <span className="font-mono-tabular text-zinc-500 dark:text-zinc-400">
                         {formatDateTime(ev.createdAt)}
                       </span>
                     </div>
@@ -666,7 +743,7 @@ export function AdminDashboardApp() {
       {activeNav === 'users' && (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-white">
               User Management
             </h1>
             <form
@@ -677,13 +754,13 @@ export function AdminDashboardApp() {
               className="flex items-center gap-2"
             >
               <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
                 <input
                   type="text"
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
                   placeholder="Search email or name..."
-                  className="rounded-xl border border-white/10 bg-[#111114] py-2 pl-8 pr-3 text-xs text-white placeholder-zinc-500 focus:border-blue-500 focus:outline-none"
+                  className="rounded-xl border border-zinc-200 bg-white py-2 pl-8 pr-3 text-xs text-zinc-950 placeholder-zinc-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#111114] dark:text-white dark:placeholder-zinc-500"
                 />
               </div>
               <button
@@ -695,45 +772,45 @@ export function AdminDashboardApp() {
             </form>
           </div>
 
-          <div className="overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#111114]">
+          <div className="overflow-x-auto rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-white/[0.08] text-zinc-400">
+              <thead className="border-b border-zinc-200 text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
                 <tr>
                   <th className="px-5 py-3.5 font-medium">User</th>
                   <th className="px-4 py-3.5 font-medium">Role</th>
                   <th className="px-4 py-3.5 font-medium">Status</th>
                   <th className="px-4 py-3.5 font-medium">Plan & Expiry</th>
                   <th className="px-4 py-3.5 font-medium">Registered</th>
-                  <th className="px-5 py-3.5 font-medium text-right">Actions</th>
+                  <th className="px-5 py-3.5 text-right font-medium">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.05]">
+              <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.05]">
                 {usersList.map((u) => (
-                  <tr key={u.id} className="hover:bg-white/[0.02]">
+                  <tr key={u.id} className="hover:bg-zinc-50 dark:hover:bg-white/[0.02]">
                     <td className="px-5 py-3.5">
-                      <p className="font-medium text-zinc-100">{u.name}</p>
+                      <p className="font-medium text-zinc-900 dark:text-zinc-100">{u.name}</p>
                       <p className="text-zinc-500">{u.email}</p>
                     </td>
-                    <td className="px-4 py-3.5 capitalize text-zinc-300">
+                    <td className="px-4 py-3.5 capitalize text-zinc-700 dark:text-zinc-300">
                       {u.role}
                     </td>
                     <td className="px-4 py-3.5">
                       <span
                         className={
                           u.status === 'active'
-                            ? 'text-emerald-400'
-                            : 'text-rose-400'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
                         }
                       >
                         {u.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3.5 font-mono-tabular text-zinc-300">
+                    <td className="px-4 py-3.5 font-mono-tabular text-zinc-700 dark:text-zinc-300">
                       {u.subscription
                         ? `${u.subscription.planName} (${formatDate(u.subscription.expiresAt)})`
                         : 'No plan'}
                     </td>
-                    <td className="px-4 py-3.5 font-mono-tabular text-zinc-400">
+                    <td className="px-4 py-3.5 font-mono-tabular text-zinc-500 dark:text-zinc-400">
                       {formatDate(u.createdAt)}
                     </td>
                     <td className="px-5 py-3.5 text-right">
@@ -753,7 +830,7 @@ export function AdminDashboardApp() {
                                 | 'canceled') || 'active',
                             );
                           }}
-                          className="rounded-lg border border-white/10 px-2.5 py-1 text-zinc-200 hover:bg-white/5"
+                          className="rounded-lg border border-zinc-200 px-2.5 py-1 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/5"
                         >
                           Manage Plan
                         </button>
@@ -762,8 +839,8 @@ export function AdminDashboardApp() {
                           onClick={() => void handleToggleUserStatus(u)}
                           className={`rounded-lg border px-2.5 py-1 ${
                             u.status === 'active'
-                              ? 'border-rose-500/30 text-rose-300 hover:bg-rose-500/10'
-                              : 'border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10'
+                              ? 'border-rose-500/30 text-rose-700 hover:bg-rose-500/10 dark:text-rose-300'
+                              : 'border-emerald-500/30 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300'
                           }`}
                         >
                           {u.status === 'active' ? 'Suspend' : 'Reactivate'}
@@ -781,17 +858,17 @@ export function AdminDashboardApp() {
             onOpenChange={(open) => !open && setManagingUser(null)}
           >
             <Dialog.Portal>
-              <Dialog.Overlay className="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm" />
-              <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-[#111114] p-6 shadow-2xl">
+              <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm dark:bg-black/75" />
+              <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl dark:border-white/10 dark:bg-[#111114]">
                 <div className="flex items-center justify-between">
-                  <Dialog.Title className="font-display text-base font-semibold text-white">
+                  <Dialog.Title className="font-display text-base font-semibold text-zinc-950 dark:text-white">
                     Manage Subscription — {managingUser?.name}
                   </Dialog.Title>
                   <Dialog.Close asChild>
                     <button
                       type="button"
                       aria-label="Close"
-                      className="rounded-lg p-1 text-zinc-400 hover:text-white"
+                      className="rounded-lg p-1 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -799,11 +876,11 @@ export function AdminDashboardApp() {
                 </div>
                 <form onSubmit={handleAssignSubscription} className="mt-5 space-y-4">
                   <div>
-                    <label className="block text-xs text-zinc-300">Plan</label>
+                    <label className="block text-xs text-zinc-700 dark:text-zinc-300">Plan</label>
                     <select
                       value={assignPlanId}
                       onChange={(e) => setAssignPlanId(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white"
+                      className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                     >
                       {plans.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -814,7 +891,7 @@ export function AdminDashboardApp() {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs text-zinc-300">Status</label>
+                      <label className="block text-xs text-zinc-700 dark:text-zinc-300">Status</label>
                       <select
                         value={assignStatus}
                         onChange={(e) =>
@@ -826,7 +903,7 @@ export function AdminDashboardApp() {
                               | 'canceled',
                           )
                         }
-                        className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-xs text-white"
+                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                       >
                         <option value="active">Active</option>
                         <option value="suspended">Suspended</option>
@@ -835,7 +912,7 @@ export function AdminDashboardApp() {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs text-zinc-300">
+                      <label className="block text-xs text-zinc-700 dark:text-zinc-300">
                         Extend Days
                       </label>
                       <input
@@ -846,12 +923,12 @@ export function AdminDashboardApp() {
                         onChange={(e) =>
                           setAssignExtendDays(Number(e.target.value))
                         }
-                        className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white"
+                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-xs text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs text-zinc-300">
+                    <label className="block text-xs text-zinc-700 dark:text-zinc-300">
                       Custom Monthly ID Limit (optional)
                     </label>
                     <input
@@ -860,7 +937,7 @@ export function AdminDashboardApp() {
                       value={customMaxIds}
                       onChange={(e) => setCustomMaxIds(e.target.value)}
                       placeholder="Leave blank to use plan default"
-                      className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-xs text-white"
+                      className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-xs text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                     />
                   </div>
                   <button
@@ -880,7 +957,7 @@ export function AdminDashboardApp() {
       {activeNav === 'plans' && (
         <div className="space-y-6">
           <div className="flex items-center justify-between">
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-white">
               Subscription Plans
             </h1>
             <button
@@ -912,23 +989,23 @@ export function AdminDashboardApp() {
             {plans.map((p) => (
               <div
                 key={p.id}
-                className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5"
+                className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none"
               >
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <h3 className="font-display text-base font-semibold text-white">
+                    <h3 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
                       {p.name}{' '}
-                      <span className="ml-2 text-xs font-normal text-zinc-400">
+                      <span className="ml-2 text-xs font-normal text-zinc-500 dark:text-zinc-400">
                         ({p.isActive ? 'Enabled' : 'Disabled'})
                       </span>
                     </h3>
-                    <p className="mt-1 text-xs text-zinc-400">{p.tagline}</p>
+                    <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">{p.tagline}</p>
                   </div>
-                  <span className="font-mono-tabular text-lg font-semibold text-white">
+                  <span className="font-mono-tabular text-lg font-semibold text-zinc-950 dark:text-white">
                     {formatCurrency(p.priceMonthlyCents, p.currency)}
                   </span>
                 </div>
-                <div className="mt-4 flex flex-wrap gap-4 border-t border-white/[0.06] pt-3 font-mono-tabular text-xs text-zinc-300">
+                <div className="mt-4 flex flex-wrap gap-4 border-t border-zinc-200 pt-3 font-mono-tabular text-xs text-zinc-700 dark:border-white/[0.06] dark:text-zinc-300">
                   <span>IDs/mo: {p.maxImportedIdsPerMonth.toLocaleString()}</span>
                   <span>Campaigns/mo: {p.maxCampaignsPerMonth}</span>
                   <span>Max size: {p.maxCampaignSize}</span>
@@ -937,14 +1014,14 @@ export function AdminDashboardApp() {
                   <button
                     type="button"
                     onClick={() => setEditingPlan(p)}
-                    className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-zinc-200 hover:bg-white/5"
+                    className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/5"
                   >
                     Edit
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleDeletePlan(p.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
                   >
                     <Trash2 className="h-3 w-3" />
                     <span>Delete</span>
@@ -959,51 +1036,51 @@ export function AdminDashboardApp() {
             onOpenChange={(open) => !open && setEditingPlan(null)}
           >
             <Dialog.Portal>
-              <Dialog.Overlay className="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm" />
-              <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[85vh] w-[92vw] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-white/10 bg-[#111114] p-6 shadow-2xl">
-                <Dialog.Title className="font-display text-base font-semibold text-white">
+              <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm dark:bg-black/75" />
+              <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[85vh] w-[92vw] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 shadow-2xl dark:border-white/10 dark:bg-[#111114]">
+                <Dialog.Title className="font-display text-base font-semibold text-zinc-950 dark:text-white">
                   {editingPlan?.id ? 'Edit Plan' : 'Create Subscription Plan'}
                 </Dialog.Title>
                 {editingPlan && (
                   <form onSubmit={handleSavePlan} className="mt-4 space-y-3 text-xs">
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-zinc-400">Name</label>
+                        <label className="block text-zinc-600 dark:text-zinc-400">Name</label>
                         <input
                           required
                           value={editingPlan.name || ''}
                           onChange={(e) =>
                             setEditingPlan({ ...editingPlan, name: e.target.value })
                           }
-                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-white"
+                          className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                         />
                       </div>
                       <div>
-                        <label className="block text-zinc-400">Slug</label>
+                        <label className="block text-zinc-600 dark:text-zinc-400">Slug</label>
                         <input
                           required
                           value={editingPlan.slug || ''}
                           onChange={(e) =>
                             setEditingPlan({ ...editingPlan, slug: e.target.value })
                           }
-                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-white"
+                          className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                         />
                       </div>
                     </div>
                     <div>
-                      <label className="block text-zinc-400">Tagline</label>
+                      <label className="block text-zinc-600 dark:text-zinc-400">Tagline</label>
                       <input
                         required
                         value={editingPlan.tagline || ''}
                         onChange={(e) =>
                           setEditingPlan({ ...editingPlan, tagline: e.target.value })
                         }
-                        className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-white"
+                        className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                       />
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-zinc-400">Price (cents)</label>
+                        <label className="block text-zinc-600 dark:text-zinc-400">Price (cents)</label>
                         <input
                           type="number"
                           min={0}
@@ -1015,11 +1092,11 @@ export function AdminDashboardApp() {
                               priceMonthlyCents: Number(e.target.value),
                             })
                           }
-                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-white"
+                          className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                         />
                       </div>
                       <div>
-                        <label className="block text-zinc-400">IDs / Month</label>
+                        <label className="block text-zinc-600 dark:text-zinc-400">IDs / Month</label>
                         <input
                           type="number"
                           min={1}
@@ -1031,13 +1108,13 @@ export function AdminDashboardApp() {
                               maxImportedIdsPerMonth: Number(e.target.value),
                             })
                           }
-                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-white"
+                          className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                         />
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-zinc-400">Campaigns / Month</label>
+                        <label className="block text-zinc-600 dark:text-zinc-400">Campaigns / Month</label>
                         <input
                           type="number"
                           min={0}
@@ -1049,11 +1126,11 @@ export function AdminDashboardApp() {
                               maxCampaignsPerMonth: Number(e.target.value),
                             })
                           }
-                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-white"
+                          className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                         />
                       </div>
                       <div>
-                        <label className="block text-zinc-400">Max Campaign Size</label>
+                        <label className="block text-zinc-600 dark:text-zinc-400">Max Campaign Size</label>
                         <input
                           type="number"
                           min={1}
@@ -1065,27 +1142,27 @@ export function AdminDashboardApp() {
                               maxCampaignSize: Number(e.target.value),
                             })
                           }
-                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-white"
+                          className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                         />
                       </div>
                     </div>
                     <div className="flex items-center justify-between pt-2">
-                      <span className="text-zinc-300">Plan Enabled</span>
+                      <span className="text-zinc-700 dark:text-zinc-300">Plan Enabled</span>
                       <Switch.Root
                         checked={Boolean(editingPlan.isActive)}
                         onCheckedChange={(val) =>
                           setEditingPlan({ ...editingPlan, isActive: val })
                         }
-                        className="relative h-6 w-11 rounded-full border border-white/10 bg-zinc-800 data-[state=checked]:bg-blue-600"
+                        className="relative h-6 w-11 rounded-full border border-zinc-300 bg-zinc-200 data-[state=checked]:bg-blue-600 dark:border-white/10 dark:bg-zinc-800"
                       >
-                        <Switch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-5" />
+                        <Switch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-5" />
                       </Switch.Root>
                     </div>
                     <div className="flex justify-end gap-2 pt-3">
                       <button
                         type="button"
                         onClick={() => setEditingPlan(null)}
-                        className="rounded-xl border border-white/10 px-4 py-2 text-zinc-300"
+                        className="rounded-xl border border-zinc-200 px-4 py-2 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/5"
                       >
                         Cancel
                       </button>
@@ -1107,23 +1184,23 @@ export function AdminDashboardApp() {
       {/* 4. Platform Campaigns */}
       {activeNav === 'campaigns' && (
         <div className="space-y-6">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-white">
             All Platform Campaigns
           </h1>
-          <div className="overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#111114]">
+          <div className="overflow-x-auto rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-white/[0.08] text-zinc-400">
+              <thead className="border-b border-zinc-200 text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
                 <tr>
                   <th className="px-5 py-3.5 font-medium">Campaign</th>
                   <th className="px-4 py-3.5 font-medium">User</th>
                   <th className="px-4 py-3.5 font-medium">Destination</th>
                   <th className="px-4 py-3.5 font-medium">Status</th>
-                  <th className="px-4 py-3.5 font-medium text-right">Generated</th>
-                  <th className="px-4 py-3.5 font-medium text-right">Join Req</th>
-                  <th className="px-5 py-3.5 font-medium text-right">Failed</th>
+                  <th className="px-4 py-3.5 text-right font-medium">Generated</th>
+                  <th className="px-4 py-3.5 text-right font-medium">Join Req</th>
+                  <th className="px-5 py-3.5 text-right font-medium">Failed</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.05]">
+              <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.05]">
                 {campaigns.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-5 py-8 text-center text-zinc-500">
@@ -1133,23 +1210,23 @@ export function AdminDashboardApp() {
                 ) : (
                   campaigns.map((c) => (
                     <tr key={c.id}>
-                      <td className="px-5 py-3.5 font-medium text-white">
+                      <td className="px-5 py-3.5 font-medium text-zinc-950 dark:text-white">
                         {c.name}
                       </td>
-                      <td className="px-4 py-3.5 text-zinc-400">{c.userEmail}</td>
-                      <td className="px-4 py-3.5 font-mono-tabular text-blue-400">
+                      <td className="px-4 py-3.5 text-zinc-600 dark:text-zinc-400">{c.userEmail}</td>
+                      <td className="px-4 py-3.5 font-mono-tabular text-blue-600 dark:text-blue-400">
                         {c.communityUsername}
                       </td>
-                      <td className="px-4 py-3.5 capitalize text-zinc-200">
+                      <td className="px-4 py-3.5 capitalize text-zinc-700 dark:text-zinc-200">
                         {c.status}
                       </td>
-                      <td className="px-4 py-3.5 text-right font-mono-tabular text-zinc-200">
+                      <td className="px-4 py-3.5 text-right font-mono-tabular text-zinc-800 dark:text-zinc-200">
                         {c.invitationsGenerated}
                       </td>
-                      <td className="px-4 py-3.5 text-right font-mono-tabular text-emerald-400">
+                      <td className="px-4 py-3.5 text-right font-mono-tabular text-emerald-600 dark:text-emerald-400">
                         {c.joinRequestsReceived}
                       </td>
-                      <td className="px-5 py-3.5 text-right font-mono-tabular text-rose-400">
+                      <td className="px-5 py-3.5 text-right font-mono-tabular text-rose-600 dark:text-rose-400">
                         {c.failedOperations}
                       </td>
                     </tr>
@@ -1164,13 +1241,13 @@ export function AdminDashboardApp() {
       {/* 5. Security Management */}
       {activeNav === 'security' && security && (
         <div className="space-y-6">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-white">
             Security & IP Blocking
           </h1>
 
           {/* Blocked IPs */}
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
-            <h2 className="font-display text-base font-semibold text-white">
+          <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+            <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
               Blocked IP Addresses
             </h2>
             {security.blockedIps.length === 0 ? (
@@ -1180,7 +1257,7 @@ export function AdminDashboardApp() {
             ) : (
               <div className="mt-4 overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-white/[0.08] text-zinc-400">
+                  <thead className="border-b border-zinc-200 text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
                     <tr>
                       <th className="py-2 pr-4">IP Address</th>
                       <th className="py-2 pr-4">Reason</th>
@@ -1190,28 +1267,28 @@ export function AdminDashboardApp() {
                       <th className="py-2 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/[0.05]">
+                  <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.05]">
                     {security.blockedIps.map((b) => (
                       <tr key={b.id}>
-                        <td className="py-2.5 pr-4 font-mono-tabular text-white">
+                        <td className="py-2.5 pr-4 font-mono-tabular text-zinc-950 dark:text-white">
                           {b.ipAddress}
                         </td>
-                        <td className="py-2.5 pr-4 text-zinc-300">{b.reason}</td>
-                        <td className="py-2.5 pr-4 font-mono-tabular text-rose-400">
+                        <td className="py-2.5 pr-4 text-zinc-700 dark:text-zinc-300">{b.reason}</td>
+                        <td className="py-2.5 pr-4 font-mono-tabular text-rose-600 dark:text-rose-400">
                           {b.failedAttempts}
                         </td>
                         <td className="py-2.5 pr-4">
                           {b.isActive ? (
-                            <span className="inline-flex items-center gap-1 text-rose-400">
+                            <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
                               <Ban className="h-3 w-3" /> Blocked
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 text-emerald-400">
+                            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                               <CheckCircle2 className="h-3 w-3" /> Unblocked
                             </span>
                           )}
                         </td>
-                        <td className="py-2.5 pr-4 font-mono-tabular text-zinc-400">
+                        <td className="py-2.5 pr-4 font-mono-tabular text-zinc-500 dark:text-zinc-400">
                           {formatDateTime(b.blockedAt)}
                         </td>
                         <td className="py-2.5 text-right">
@@ -1219,7 +1296,7 @@ export function AdminDashboardApp() {
                             <button
                               type="button"
                               onClick={() => void handleUnblockIp(b.id)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 px-2.5 py-1 text-emerald-300 hover:bg-emerald-600/30"
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/15 px-2.5 py-1 text-emerald-700 hover:bg-emerald-600/25 dark:bg-emerald-600/20 dark:text-emerald-300 dark:hover:bg-emerald-600/30"
                             >
                               <Unlock className="h-3 w-3" />
                               <span>Unblock</span>
@@ -1235,13 +1312,13 @@ export function AdminDashboardApp() {
           </div>
 
           {/* Failed Login Attempts */}
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
-            <h2 className="font-display text-base font-semibold text-white">
+          <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+            <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
               Authentication Attempts Log
             </h2>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-white/[0.08] text-zinc-400">
+                <thead className="border-b border-zinc-200 text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
                   <tr>
                     <th className="py-2 pr-4">Type</th>
                     <th className="py-2 pr-4">Email</th>
@@ -1250,19 +1327,19 @@ export function AdminDashboardApp() {
                     <th className="py-2">Timestamp</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/[0.04]">
+                <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.04]">
                   {security.loginAttempts.map((a) => (
                     <tr key={a.id}>
-                      <td className="py-2 pr-4 text-zinc-300">{a.attemptType}</td>
-                      <td className="py-2 pr-4 text-zinc-200">{a.email}</td>
-                      <td className="py-2 pr-4 font-mono-tabular text-zinc-400">
+                      <td className="py-2 pr-4 text-zinc-700 dark:text-zinc-300">{a.attemptType}</td>
+                      <td className="py-2 pr-4 text-zinc-800 dark:text-zinc-200">{a.email}</td>
+                      <td className="py-2 pr-4 font-mono-tabular text-zinc-500 dark:text-zinc-400">
                         {a.ipAddress}
                       </td>
                       <td className="py-2 pr-4">
                         {a.success ? (
-                          <span className="text-emerald-400">Success</span>
+                          <span className="text-emerald-600 dark:text-emerald-400">Success</span>
                         ) : (
-                          <span className="text-rose-400">
+                          <span className="text-rose-600 dark:text-rose-400">
                             {a.failureReason || 'Failed'}
                           </span>
                         )}
@@ -1276,9 +1353,10 @@ export function AdminDashboardApp() {
               </table>
             </div>
           </div>
+
           {/* Authorized MTProto Account Sessions */}
-          <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
-            <h2 className="font-display text-base font-semibold text-white">
+          <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+            <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
               Encrypted Telegram MTProto Sessions
             </h2>
             {mtprotoAccounts.length === 0 ? (
@@ -1288,7 +1366,7 @@ export function AdminDashboardApp() {
             ) : (
               <div className="mt-4 overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-white/[0.08] text-zinc-400">
+                  <thead className="border-b border-zinc-200 text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
                     <tr>
                       <th className="py-2 pr-4">User</th>
                       <th className="py-2 pr-4">Telegram Account</th>
@@ -1297,19 +1375,19 @@ export function AdminDashboardApp() {
                       <th className="py-2 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/[0.04]">
+                  <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.04]">
                     {mtprotoAccounts.map((acc) => (
                       <tr key={acc.id}>
-                        <td className="py-2.5 pr-4 text-zinc-200">{acc.userEmail}</td>
-                        <td className="py-2.5 pr-4 font-mono-tabular text-zinc-300">
+                        <td className="py-2.5 pr-4 text-zinc-800 dark:text-zinc-200">{acc.userEmail}</td>
+                        <td className="py-2.5 pr-4 font-mono-tabular text-zinc-700 dark:text-zinc-300">
                           {acc.telegramUsername || acc.telegramFirstName || 'Authorized Account'}
                         </td>
                         <td className="py-2.5 pr-4 capitalize">
                           <span
                             className={
                               acc.accountStatus === 'active'
-                                ? 'text-emerald-400'
-                                : 'text-rose-400'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
                             }
                           >
                             {acc.accountStatus}
@@ -1325,7 +1403,7 @@ export function AdminDashboardApp() {
                             <button
                               type="button"
                               onClick={() => void handleRevokeMtprotoAccount(acc.id)}
-                              className="rounded-lg bg-rose-500/15 px-2.5 py-1 text-rose-300 hover:bg-rose-500/25"
+                              className="rounded-lg bg-rose-500/15 px-2.5 py-1 text-rose-700 hover:bg-rose-500/25 dark:text-rose-300"
                             >
                               Revoke
                             </button>
@@ -1345,15 +1423,15 @@ export function AdminDashboardApp() {
       {activeNav === 'settings' && (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-white">
               Platform Settings
             </h1>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span
                 className={`rounded-lg border px-2.5 py-1.5 ${
                   integrations.telegramBotConfigured
-                    ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300'
-                    : 'border-amber-500/20 bg-amber-500/10 text-amber-300'
+                    ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                 }`}
               >
                 Bot API: {integrations.telegramBotConfigured ? 'Ready' : 'Unset'}
@@ -1361,8 +1439,8 @@ export function AdminDashboardApp() {
               <span
                 className={`rounded-lg border px-2.5 py-1.5 ${
                   integrations.telegramMtprotoConfigured
-                    ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300'
-                    : 'border-amber-500/20 bg-amber-500/10 text-amber-300'
+                    ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                 }`}
               >
                 MTProto (Env): {integrations.telegramMtprotoConfigured ? 'Ready' : 'Unset'}
@@ -1370,7 +1448,7 @@ export function AdminDashboardApp() {
               <button
                 type="button"
                 onClick={() => void handleTestTelegramBot()}
-                className="rounded-xl border border-white/10 bg-[#111114] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-white/5"
+                className="rounded-xl border border-zinc-200 bg-white px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111114] dark:text-zinc-200 dark:hover:bg-white/5"
               >
                 Test Telegram Bot Connection
               </button>
@@ -1379,46 +1457,106 @@ export function AdminDashboardApp() {
 
           <form
             onSubmit={handleSavePlatformSettings}
-            className="rounded-2xl border border-white/[0.08] bg-[#111114] p-6 space-y-5 text-xs"
+            className="space-y-5 rounded-2xl border border-zinc-200 bg-white p-6 text-xs shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none"
           >
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-4">
               <div>
-                <label className="block text-zinc-400">Platform Name</label>
+                <label className="block text-zinc-600 dark:text-zinc-400">Platform Name</label>
                 <input
                   required
                   value={settingsForm.platformName}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, platformName: e.target.value })
                   }
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 sm:max-w-md dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                 />
               </div>
-              <div>
-                <label className="block text-zinc-400">Logo URL (optional)</label>
-                <input
-                  value={settingsForm.logoUrl}
-                  onChange={(e) =>
-                    setSettingsForm({ ...settingsForm, logoUrl: e.target.value })
-                  }
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
-                />
+
+              <div className="space-y-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-white/[0.08] dark:bg-[#09090B]">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-medium text-zinc-950 dark:text-white">
+                      Combined Site Logo Image
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                      Upload a single image containing both your logo mark and site name (PNG, JPG, WebP, or GIF up to 2 MB).
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-500">
+                      {uploadingLogo ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
+                      <span>{uploadingLogo ? 'Uploading...' : 'Upload Logo Image'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        disabled={uploadingLogo}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.currentTarget.value = '';
+                          if (file) void handleUploadSiteLogo(file);
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                    {settingsForm.logoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleResetSiteLogo()}
+                        className="rounded-xl border border-zinc-200 px-3 py-2 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/5"
+                      >
+                        Reset to Default
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid gap-4 border-t border-zinc-200 pt-4 dark:border-white/[0.06] sm:grid-cols-2 sm:items-center">
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] uppercase tracking-wider text-zinc-500">
+                      Preview
+                    </span>
+                    <div className="rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-white/10 dark:bg-[#111114]">
+                      <BrandMark
+                        name={settingsForm.platformName}
+                        logoUrl={settingsForm.logoUrl}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-zinc-600 dark:text-zinc-400">
+                      Logo Image URL (optional)
+                    </label>
+                    <input
+                      value={settingsForm.logoUrl}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, logoUrl: e.target.value })
+                      }
+                      placeholder="/uploads/site-logo.png or https://..."
+                      className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 placeholder-zinc-400 dark:border-white/10 dark:bg-[#111114] dark:text-white dark:placeholder-zinc-600"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 
             <div>
-              <label className="block text-zinc-400">Landing Hero Headline</label>
+              <label className="block text-zinc-600 dark:text-zinc-400">Landing Hero Headline</label>
               <input
                 required
                 value={settingsForm.heroHeadline}
                 onChange={(e) =>
                   setSettingsForm({ ...settingsForm, heroHeadline: e.target.value })
                 }
-                className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
+                className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
               />
             </div>
 
             <div>
-              <label className="block text-zinc-400">Landing Hero Subheadline</label>
+              <label className="block text-zinc-600 dark:text-zinc-400">Landing Hero Subheadline</label>
               <textarea
                 rows={2}
                 required
@@ -1429,13 +1567,13 @@ export function AdminDashboardApp() {
                     heroSubheadline: e.target.value,
                   })
                 }
-                className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
+                className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
               />
             </div>
 
-            <div className="grid gap-4 border-t border-white/[0.06] pt-4 sm:grid-cols-2">
+            <div className="grid gap-4 border-t border-zinc-200 pt-4 dark:border-white/[0.06] sm:grid-cols-2">
               <div>
-                <label className="block text-zinc-400">
+                <label className="block text-zinc-600 dark:text-zinc-400">
                   Telegram Bot Token Override (stored encrypted)
                 </label>
                 <input
@@ -1448,11 +1586,11 @@ export function AdminDashboardApp() {
                     })
                   }
                   placeholder="Leave blank to keep existing"
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                 />
               </div>
               <div>
-                <label className="block text-zinc-400">
+                <label className="block text-zinc-600 dark:text-zinc-400">
                   Telegram Webhook Secret Override
                 </label>
                 <input
@@ -1465,24 +1603,24 @@ export function AdminDashboardApp() {
                     })
                   }
                   placeholder="Leave blank to keep existing"
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                 />
               </div>
             </div>
 
-            <div className="grid gap-4 border-t border-white/[0.06] pt-4 sm:grid-cols-4">
+            <div className="grid gap-4 border-t border-zinc-200 pt-4 dark:border-white/[0.06] sm:grid-cols-4">
               <div>
-                <label className="block text-zinc-400">SMTP Host</label>
+                <label className="block text-zinc-600 dark:text-zinc-400">SMTP Host</label>
                 <input
                   value={settingsForm.smtpHost}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, smtpHost: e.target.value })
                   }
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                 />
               </div>
               <div>
-                <label className="block text-zinc-400">SMTP Port</label>
+                <label className="block text-zinc-600 dark:text-zinc-400">SMTP Port</label>
                 <input
                   type="number"
                   value={settingsForm.smtpPort}
@@ -1492,43 +1630,43 @@ export function AdminDashboardApp() {
                       smtpPort: Number(e.target.value),
                     })
                   }
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 font-mono-tabular text-sm text-white"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-sm text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                 />
               </div>
               <div>
-                <label className="block text-zinc-400">SMTP User</label>
+                <label className="block text-zinc-600 dark:text-zinc-400">SMTP User</label>
                 <input
                   value={settingsForm.smtpUser}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, smtpUser: e.target.value })
                   }
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                 />
               </div>
               <div>
-                <label className="block text-zinc-400">SMTP From</label>
+                <label className="block text-zinc-600 dark:text-zinc-400">SMTP From</label>
                 <input
                   value={settingsForm.smtpFrom}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, smtpFrom: e.target.value })
                   }
-                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#09090B] px-3 py-2 text-sm text-white"
+                  className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
                 />
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-8 border-t border-white/[0.06] pt-4">
+            <div className="flex flex-wrap gap-8 border-t border-zinc-200 pt-4 dark:border-white/[0.06]">
               <div className="flex items-center gap-3">
                 <Switch.Root
                   checked={settingsForm.allowRegistrations}
                   onCheckedChange={(val) =>
                     setSettingsForm({ ...settingsForm, allowRegistrations: val })
                   }
-                  className="relative h-6 w-11 rounded-full border border-white/10 bg-zinc-800 data-[state=checked]:bg-blue-600"
+                  className="relative h-6 w-11 rounded-full border border-zinc-300 bg-zinc-200 data-[state=checked]:bg-blue-600 dark:border-white/10 dark:bg-zinc-800"
                 >
-                  <Switch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-5" />
+                  <Switch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-5" />
                 </Switch.Root>
-                <span className="text-zinc-200">Allow new user registrations</span>
+                <span className="text-zinc-700 dark:text-zinc-200">Allow new user registrations</span>
               </div>
 
               <div className="flex items-center gap-3">
@@ -1537,11 +1675,11 @@ export function AdminDashboardApp() {
                   onCheckedChange={(val) =>
                     setSettingsForm({ ...settingsForm, maintenanceMode: val })
                   }
-                  className="relative h-6 w-11 rounded-full border border-white/10 bg-zinc-800 data-[state=checked]:bg-amber-600"
+                  className="relative h-6 w-11 rounded-full border border-zinc-300 bg-zinc-200 data-[state=checked]:bg-amber-600 dark:border-white/10 dark:bg-zinc-800"
                 >
-                  <Switch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-5" />
+                  <Switch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-5" />
                 </Switch.Root>
-                <span className="text-zinc-200">Maintenance mode</span>
+                <span className="text-zinc-700 dark:text-zinc-200">Maintenance mode</span>
               </div>
             </div>
 
@@ -1559,11 +1697,11 @@ export function AdminDashboardApp() {
       {/* 7. Support Queue */}
       {activeNav === 'support' && (
         <div className="space-y-6">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-white">
             Support Queue
           </h1>
           {tickets.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-white/[0.1] p-8 text-center text-xs text-zinc-500">
+            <div className="rounded-2xl border border-dashed border-zinc-300 bg-white/80 p-8 text-center text-xs text-zinc-500 dark:border-white/[0.1] dark:bg-transparent">
               No support tickets submitted.
             </div>
           ) : (
@@ -1571,24 +1709,24 @@ export function AdminDashboardApp() {
               {tickets.map((t) => (
                 <div
                   key={t.id}
-                  className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5 space-y-3"
+                  className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-semibold text-white">
+                      <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
                         {t.subject}
                       </h3>
                       <p className="text-xs text-zinc-500">
                         {t.userEmail} · {t.category} · Priority: {t.priority}
                       </p>
                     </div>
-                    <span className="text-xs capitalize text-blue-400">
+                    <span className="text-xs capitalize text-blue-600 dark:text-blue-400">
                       {t.status.replace('_', ' ')}
                     </span>
                   </div>
-                  <p className="text-xs text-zinc-300">{t.message}</p>
+                  <p className="text-xs text-zinc-700 dark:text-zinc-300">{t.message}</p>
                   {t.adminReply && (
-                    <p className="text-xs text-emerald-400">
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400">
                       Reply: {t.adminReply}
                     </p>
                   )}
@@ -1602,7 +1740,7 @@ export function AdminDashboardApp() {
                           'Resolved by platform administration.',
                         )
                       }
-                      className="rounded-lg bg-emerald-600/20 px-3 py-1.5 text-xs text-emerald-300 hover:bg-emerald-600/30"
+                      className="rounded-lg bg-emerald-600/15 px-3 py-1.5 text-xs text-emerald-700 hover:bg-emerald-600/25 dark:bg-emerald-600/20 dark:text-emerald-300 dark:hover:bg-emerald-600/30"
                     >
                       Mark Resolved
                     </button>

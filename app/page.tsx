@@ -56,7 +56,7 @@ export default function HomePage() {
       'Structured Telegram community operations without guesswork',
     heroSubheadline:
       settings?.heroSubheadline ||
-      'Inspect public channels via the official Bot API, validate and export clean numeric member lists, and coordinate opt-in invitation links with join-request approvals.',
+      'Inspect public channels, validate and export clean numeric member lists, and coordinate opt-in invitation links with join-request approvals.',
     maintenanceMode: Boolean(settings?.maintenanceMode),
     allowRegistrations: settings?.allowRegistrations ?? true,
     googleOAuthConfigured: integrations.googleOAuthConfigured,

@@ -57,7 +57,7 @@ const upload = multer({
       file.mimetype === 'application/vnd.ms-excel' ||
       file.mimetype === 'application/octet-stream';
     if (!allowedName && !allowedMime) {
-      cb(new Error('Only .csv or .txt UTF-8 files are permitted.'));
+      cb(new Error('Only .csv or .txt files are permitted.'));
       return;
     }
     cb(null, true);
@@ -494,7 +494,7 @@ export function createUserRouter(): Router {
             ? req.body.filename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120)
             : 'pasted_ids.csv';
       } else {
-        res.status(400).json({ error: 'Upload a UTF-8 CSV file containing numeric IDs.' });
+        res.status(400).json({ error: 'Upload a CSV file containing numeric IDs.' });
         return;
       }
 

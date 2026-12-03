@@ -14,7 +14,7 @@ export function ActivityChart({ data }: { data: ActivitySeriesPoint[] }) {
 
   if (data.length === 0) {
     return (
-      <div className="flex h-52 items-center justify-center rounded-xl border border-white/[0.08] bg-[#111114] text-sm text-zinc-500">
+      <div className="flex h-52 items-center justify-center rounded-xl border border-zinc-200 bg-white text-sm text-zinc-500 dark:border-white/[0.08] dark:bg-[#111114]">
         No activity recorded in the last 7 days.
       </div>
     );
@@ -26,17 +26,17 @@ export function ActivityChart({ data }: { data: ActivitySeriesPoint[] }) {
   );
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-5">
+    <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h3 className="text-sm font-medium text-zinc-100">
+          <h3 className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
             7-Day Workspace Throughput
           </h3>
-          <p className="mt-0.5 text-xs text-zinc-400">
+          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
             Validated CSV records imported vs. invite links generated
           </p>
         </div>
-        <div className="flex items-center gap-4 text-xs text-zinc-400">
+        <div className="flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-sm bg-blue-500" />
             Imported IDs
@@ -49,7 +49,7 @@ export function ActivityChart({ data }: { data: ActivitySeriesPoint[] }) {
       </div>
 
       <div className="relative h-48 w-full">
-        <div className="flex h-40 items-end justify-between gap-2 border-b border-white/[0.06] pb-2">
+        <div className="flex h-40 items-end justify-between gap-2 border-b border-zinc-200 pb-2 dark:border-white/[0.06]">
           {data.map((point, idx) => {
             const importHeight = Math.max(
               4,
@@ -66,11 +66,11 @@ export function ActivityChart({ data }: { data: ActivitySeriesPoint[] }) {
                 key={point.date}
                 onMouseEnter={() => setHoveredIndex(idx)}
                 onMouseLeave={() => setHoveredIndex(null)}
-                className="relative flex h-full flex-1 items-end justify-center gap-1.5 rounded-lg px-1 transition-colors hover:bg-white/[0.03]"
+                className="relative flex h-full flex-1 items-end justify-center gap-1.5 rounded-lg px-1 transition-colors hover:bg-zinc-100 dark:hover:bg-white/[0.03]"
               >
                 {isHovered && (
-                  <div className="pointer-events-none absolute -top-11 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-1.5 text-[11px] shadow-lg">
-                    <span className="font-mono-tabular text-zinc-300">
+                  <div className="pointer-events-none absolute -top-11 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] shadow-lg dark:border-white/10 dark:bg-zinc-950">
+                    <span className="font-mono-tabular text-zinc-800 dark:text-zinc-300">
                       {point.date}: {point.imports} IDs · {point.invitations} links
                     </span>
                   </div>

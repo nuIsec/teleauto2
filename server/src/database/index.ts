@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema.ts';
 import { loadConfig } from '../config/env.ts';
@@ -110,8 +111,8 @@ export function seedInitialData(conn: DatabaseConnection): void {
         featuresJson: JSON.stringify([
           'Up to 5,000 validated CSV records / month',
           '10 opt-in invitation campaigns / month',
-          'Streaming UTF-8 ids.csv exports',
-          'Join-request approval queue & webhook sync',
+          'Clean ids.csv member exports',
+          'Join-request approval queue',
         ]),
         isActive: true,
         sortOrder: 2,
@@ -132,8 +133,8 @@ export function seedInitialData(conn: DatabaseConnection): void {
         featuresJson: JSON.stringify([
           'Up to 50,000 validated CSV records / month',
           '50 opt-in invitation campaigns / month',
-          'Priority background queue scheduling (>=2s delay)',
-          'Full join-request & membership event telemetry',
+          'Priority scheduled invitation pacing',
+          'Full join-request & membership activity tracking',
         ]),
         isActive: true,
         sortOrder: 3,
@@ -154,8 +155,8 @@ export function seedInitialData(conn: DatabaseConnection): void {
         featuresJson: JSON.stringify([
           'Up to 500,000 validated CSV records / month',
           '500 opt-in invitation campaigns / month',
-          'Custom usage quotas & dedicated support SLA',
-          'Audit-ready activity and API request logs',
+          'Custom usage quotas & dedicated support',
+          'Detailed workspace activity history',
         ]),
         isActive: true,
         sortOrder: 4,
@@ -164,7 +165,56 @@ export function seedInitialData(conn: DatabaseConnection): void {
       },
     ];
     db.insert(schema.subscriptionPlans).values(defaultPlans).run();
+  } else {
+    const planUpgrades: Array<{ id: string; features: string[] }> = [
+      {
+        id: 'plan_starter',
+        features: [
+          'Up to 5,000 validated CSV records / month',
+          '10 opt-in invitation campaigns / month',
+          'Clean ids.csv member exports',
+          'Join-request approval queue',
+        ],
+      },
+      {
+        id: 'plan_professional',
+        features: [
+          'Up to 50,000 validated CSV records / month',
+          '50 opt-in invitation campaigns / month',
+          'Priority scheduled invitation pacing',
+          'Full join-request & membership activity tracking',
+        ],
+      },
+      {
+        id: 'plan_enterprise',
+        features: [
+          'Up to 500,000 validated CSV records / month',
+          '500 opt-in invitation campaigns / month',
+          'Custom usage quotas & dedicated support',
+          'Detailed workspace activity history',
+        ],
+      },
+    ];
+    for (const row of existingPlans) {
+      const target = planUpgrades.find((u) => u.id === row.id);
+      if (
+        target &&
+        /(UTF-8|webhook|telemetry|API request logs|queue scheduling)/i.test(
+          row.featuresJson,
+        )
+      ) {
+        db.update(schema.subscriptionPlans)
+          .set({ featuresJson: JSON.stringify(target.features), updatedAt: now })
+          .where(eq(schema.subscriptionPlans.id, row.id))
+          .run();
+      }
+    }
   }
+
+  const oldDefaultSubheadline =
+    'Inspect public channels via the official Bot API, validate and export clean numeric member lists, and coordinate opt-in invitation links with join-request approvals.';
+  const cleanDefaultSubheadline =
+    'Inspect public channels, validate and export clean numeric member lists, and coordinate opt-in invitation links with join-request approvals.';
 
   const existingPlatform = db.select().from(schema.platformSettings).all();
   if (existingPlatform.length === 0) {
@@ -175,12 +225,15 @@ export function seedInitialData(conn: DatabaseConnection): void {
         logoUrl: '',
         faviconUrl: '',
         heroHeadline: 'Structured Telegram community operations without guesswork',
-        heroSubheadline:
-          'Inspect public channels via the official Bot API, validate and export clean numeric member lists, and coordinate opt-in invitation links with join-request approvals.',
+        heroSubheadline: cleanDefaultSubheadline,
         maintenanceMode: false,
         allowRegistrations: true,
         updatedAt: now,
       })
+      .run();
+  } else if (existingPlatform[0]?.heroSubheadline === oldDefaultSubheadline) {
+    db.update(schema.platformSettings)
+      .set({ heroSubheadline: cleanDefaultSubheadline, updatedAt: now })
       .run();
   }
 

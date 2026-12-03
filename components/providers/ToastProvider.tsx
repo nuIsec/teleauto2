@@ -52,21 +52,21 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.98 }}
               transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              className="pointer-events-auto flex items-start gap-3 rounded-xl border border-white/10 bg-[#141418] p-4 shadow-xl"
+              className="pointer-events-auto flex items-start gap-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-xl dark:border-white/10 dark:bg-[#141418]"
             >
               {t.variant === 'success' && (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-400" />
               )}
               {t.variant === 'error' && (
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
               )}
               {t.variant === 'info' && (
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" />
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-500 dark:text-blue-400" />
               )}
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-zinc-100">{t.title}</p>
+                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">{t.title}</p>
                 {t.description && (
-                  <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
+                  <p className="mt-0.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
                     {t.description}
                   </p>
                 )}
@@ -75,7 +75,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => dismiss(t.id)}
                 aria-label="Dismiss notification"
-                className="rounded-md p-1 text-zinc-500 transition-colors hover:bg-white/5 hover:text-zinc-200"
+                className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-white/5 dark:hover:text-zinc-200"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

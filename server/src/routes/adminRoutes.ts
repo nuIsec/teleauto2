@@ -1,4 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { Router } from 'express';
+import multer from 'multer';
 import { desc, eq, like, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getIntegrationStatus, loadConfig } from '../config/env.ts';
@@ -75,9 +79,57 @@ const planSchema = z.object({
   sortOrder: z.number().int().min(0).default(10),
 });
 
+function isSafeLogoUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function detectImageExtension(buf: Buffer): 'png' | 'jpg' | 'webp' | 'gif' | null {
+  if (buf.length < 12) return null;
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  ) {
+    return 'png';
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'jpg';
+  }
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  const gifHeader = buf.subarray(0, 6).toString('ascii');
+  if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
+    return 'gif';
+  }
+  return null;
+}
+
+const logoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 },
+});
+
 const platformSettingsSchema = z.object({
   platformName: z.string().trim().min(2).max(60),
-  logoUrl: z.string().trim().max(500).default(''),
+  logoUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .default('')
+    .refine(isSafeLogoUrl, 'Logo URL must be a relative path or http(s) URL.'),
   faviconUrl: z.string().trim().max(500).default(''),
   heroHeadline: z.string().trim().min(5).max(200),
   heroSubheadline: z.string().trim().min(10).max(500),
@@ -799,6 +851,49 @@ export function createAdminRouter(): Router {
 
     res.json({ ok: true });
   });
+
+  router.post(
+    '/settings/logo',
+    logoUpload.single('logo'),
+    (req: RequestWithAuth, res) => {
+      if (!req.file || !req.file.buffer) {
+        res.status(400).json({ error: 'Select a PNG, JPG, WebP, or GIF image file.' });
+        return;
+      }
+
+      const ext = detectImageExtension(req.file.buffer);
+      if (!ext) {
+        res.status(400).json({ error: 'Only valid PNG, JPG, WebP, or GIF logo images are supported.' });
+        return;
+      }
+
+      const uploadDir = path.resolve(process.cwd(), 'data/uploads');
+      fs.mkdirSync(uploadDir, { recursive: true });
+      const filename = `site-logo-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+      fs.writeFileSync(path.join(uploadDir, filename), req.file.buffer);
+
+      const logoUrl = `/uploads/${filename}`;
+      const conn = getDatabase();
+      conn.db
+        .update(platformSettings)
+        .set({
+          logoUrl,
+          updatedAt: Date.now(),
+        })
+        .where(eq(platformSettings.id, 'default'))
+        .run();
+
+      logAudit(conn, {
+        actorUserId: req.authUser!.id,
+        action: 'upload_platform_logo',
+        resourceType: 'platform_settings',
+        resourceId: 'default',
+        ipAddress: getClientIp(req),
+      });
+
+      res.json({ ok: true, logoUrl });
+    },
+  );
 
   router.post('/telegram/test', async (req: RequestWithAuth, res) => {
     const conn = getDatabase();
