@@ -1,5 +1,5 @@
 import { and, desc, eq, gt } from 'drizzle-orm';
-import { generateId, type DatabaseConnection } from '../database/index.ts';
+import { generateId, type AppDb, type DatabaseConnection } from '../database/index.ts';
 import {
   adminSettings,
   auditLogs,
@@ -9,21 +9,27 @@ import {
 } from '../database/schema.ts';
 import { normalizeIp } from '../utils/crypto.ts';
 
+type DbLike = DatabaseConnection | { db: AppDb };
+
+function resolveDb(connOrDb: DbLike | AppDb): AppDb {
+  return 'db' in connOrDb ? connOrDb.db : connOrDb;
+}
+
 export async function isIpBlocked(
   conn: DatabaseConnection,
   rawIp: string,
 ): Promise<boolean> {
   const ip = normalizeIp(rawIp);
-  const existing = conn.db
+  const [existing] = await conn.db
     .select()
     .from(blockedIps)
     .where(and(eq(blockedIps.ipAddress, ip), eq(blockedIps.isActive, true)))
-    .get();
+    .limit(1);
   return Boolean(existing);
 }
 
-export function recordLoginAttempt(
-  conn: DatabaseConnection,
+export async function recordLoginAttempt(
+  connOrDb: DbLike | AppDb,
   params: {
     email: string;
     ipAddress: string;
@@ -32,25 +38,23 @@ export function recordLoginAttempt(
     failureReason?: string | null;
     userAgent?: string | null;
   },
-): void {
+): Promise<void> {
+  const db = resolveDb(connOrDb);
   const now = Date.now();
-  conn.db
-    .insert(loginAttempts)
-    .values({
-      id: generateId('la'),
-      email: params.email.slice(0, 255),
-      ipAddress: normalizeIp(params.ipAddress),
-      attemptType: params.attemptType,
-      success: params.success,
-      failureReason: params.failureReason ?? null,
-      userAgent: params.userAgent ? params.userAgent.slice(0, 300) : null,
-      createdAt: now,
-    })
-    .run();
+  await db.insert(loginAttempts).values({
+    id: generateId('la'),
+    email: params.email.slice(0, 255),
+    ipAddress: normalizeIp(params.ipAddress),
+    attemptType: params.attemptType,
+    success: params.success,
+    failureReason: params.failureReason ?? null,
+    userAgent: params.userAgent ? params.userAgent.slice(0, 300) : null,
+    createdAt: now,
+  });
 }
 
-export function logSecurityEvent(
-  conn: DatabaseConnection,
+export async function logSecurityEvent(
+  connOrDb: DbLike | AppDb,
   params: {
     eventType: string;
     severity: 'info' | 'warning' | 'critical';
@@ -58,23 +62,21 @@ export function logSecurityEvent(
     userId?: string | null;
     details?: Record<string, unknown>;
   },
-): void {
-  conn.db
-    .insert(securityEvents)
-    .values({
-      id: generateId('sec'),
-      eventType: params.eventType,
-      severity: params.severity,
-      ipAddress: params.ipAddress ? normalizeIp(params.ipAddress) : null,
-      userId: params.userId ?? null,
-      detailsJson: params.details ? JSON.stringify(params.details) : null,
-      createdAt: Date.now(),
-    })
-    .run();
+): Promise<void> {
+  const db = resolveDb(connOrDb);
+  await db.insert(securityEvents).values({
+    id: generateId('sec'),
+    eventType: params.eventType,
+    severity: params.severity,
+    ipAddress: params.ipAddress ? normalizeIp(params.ipAddress) : null,
+    userId: params.userId ?? null,
+    detailsJson: params.details ? JSON.stringify(params.details) : null,
+    createdAt: Date.now(),
+  });
 }
 
-export function logAudit(
-  conn: DatabaseConnection,
+export async function logAudit(
+  connOrDb: DbLike | AppDb,
   params: {
     actorUserId?: string | null;
     action: string;
@@ -83,23 +85,21 @@ export function logAudit(
     ipAddress?: string | null;
     details?: Record<string, unknown>;
   },
-): void {
-  conn.db
-    .insert(auditLogs)
-    .values({
-      id: generateId('aud'),
-      actorUserId: params.actorUserId ?? null,
-      action: params.action,
-      resourceType: params.resourceType,
-      resourceId: params.resourceId ?? null,
-      ipAddress: params.ipAddress ? normalizeIp(params.ipAddress) : null,
-      detailsJson: params.details ? JSON.stringify(params.details) : null,
-      createdAt: Date.now(),
-    })
-    .run();
+): Promise<void> {
+  const db = resolveDb(connOrDb);
+  await db.insert(auditLogs).values({
+    id: generateId('aud'),
+    actorUserId: params.actorUserId ?? null,
+    action: params.action,
+    resourceType: params.resourceType,
+    resourceId: params.resourceId ?? null,
+    ipAddress: params.ipAddress ? normalizeIp(params.ipAddress) : null,
+    detailsJson: params.details ? JSON.stringify(params.details) : null,
+    createdAt: Date.now(),
+  });
 }
 
-export function handleInvalidAdminAttempt(
+export async function handleInvalidAdminAttempt(
   conn: DatabaseConnection,
   params: {
     ipAddress: string;
@@ -108,41 +108,38 @@ export function handleInvalidAdminAttempt(
     failureReason: string;
     userAgent?: string | null;
   },
-): { blockedNow: boolean; consecutiveFailures: number } {
+): Promise<{ blockedNow: boolean; consecutiveFailures: number }> {
   const ip = normalizeIp(params.ipAddress);
   const now = Date.now();
 
-  const settings = conn.db
+  const [settings] = await conn.db
     .select()
     .from(adminSettings)
     .where(eq(adminSettings.id, 'default'))
-    .get();
+    .limit(1);
   const threshold = settings?.maxFailedAttemptsBeforeBlock ?? 4;
 
-  const result = conn.sqlite.transaction(() => {
-    conn.db
-      .insert(loginAttempts)
-      .values({
-        id: generateId('la'),
-        email: params.email.slice(0, 255),
-        ipAddress: ip,
-        attemptType: params.attemptType,
-        success: false,
-        failureReason: params.failureReason,
-        userAgent: params.userAgent ? params.userAgent.slice(0, 300) : null,
-        createdAt: now,
-      })
-      .run();
+  const result = await conn.db.transaction(async (tx) => {
+    await tx.insert(loginAttempts).values({
+      id: generateId('la'),
+      email: params.email.slice(0, 255),
+      ipAddress: ip,
+      attemptType: params.attemptType,
+      success: false,
+      failureReason: params.failureReason,
+      userAgent: params.userAgent ? params.userAgent.slice(0, 300) : null,
+      createdAt: now,
+    });
 
-    const blockRecord = conn.db
+    const [blockRecord] = await tx
       .select()
       .from(blockedIps)
       .where(eq(blockedIps.ipAddress, ip))
-      .get();
+      .limit(1);
 
     const lastUnblockedAt = blockRecord?.unblockedAt ?? 0;
 
-    const recentAttempts = conn.db
+    const recentRaw = await tx
       .select()
       .from(loginAttempts)
       .where(
@@ -151,13 +148,13 @@ export function handleInvalidAdminAttempt(
           gt(loginAttempts.createdAt, lastUnblockedAt),
         ),
       )
-      .orderBy(desc(loginAttempts.createdAt))
-      .all()
-      .filter(
-        (a) =>
-          a.attemptType === 'admin_magic_request' ||
-          a.attemptType === 'admin_magic_verify',
-      );
+      .orderBy(desc(loginAttempts.createdAt));
+
+    const recentAttempts = recentRaw.filter(
+      (a) =>
+        a.attemptType === 'admin_magic_request' ||
+        a.attemptType === 'admin_magic_verify',
+    );
 
     let consecutiveFailures = 0;
     for (const attempt of recentAttempts) {
@@ -169,7 +166,7 @@ export function handleInvalidAdminAttempt(
     if (consecutiveFailures >= threshold) {
       blockedNow = true;
       if (blockRecord) {
-        conn.db
+        await tx
           .update(blockedIps)
           .set({
             isActive: true,
@@ -177,23 +174,19 @@ export function handleInvalidAdminAttempt(
             reason: `Exceeded ${threshold} consecutive invalid administrator authentication attempts`,
             blockedAt: now,
           })
-          .where(eq(blockedIps.id, blockRecord.id))
-          .run();
+          .where(eq(blockedIps.id, blockRecord.id));
       } else {
-        conn.db
-          .insert(blockedIps)
-          .values({
-            id: generateId('blk'),
-            ipAddress: ip,
-            reason: `Exceeded ${threshold} consecutive invalid administrator authentication attempts`,
-            failedAttempts: consecutiveFailures,
-            isActive: true,
-            blockedAt: now,
-          })
-          .run();
+        await tx.insert(blockedIps).values({
+          id: generateId('blk'),
+          ipAddress: ip,
+          reason: `Exceeded ${threshold} consecutive invalid administrator authentication attempts`,
+          failedAttempts: consecutiveFailures,
+          isActive: true,
+          blockedAt: now,
+        });
       }
 
-      logSecurityEvent(conn, {
+      await logSecurityEvent(tx as unknown as AppDb, {
         eventType: 'admin_ip_blocked',
         severity: 'critical',
         ipAddress: ip,
@@ -203,7 +196,7 @@ export function handleInvalidAdminAttempt(
         },
       });
     } else {
-      logSecurityEvent(conn, {
+      await logSecurityEvent(tx as unknown as AppDb, {
         eventType: 'admin_auth_failed',
         severity: 'warning',
         ipAddress: ip,
@@ -215,37 +208,36 @@ export function handleInvalidAdminAttempt(
     }
 
     return { blockedNow, consecutiveFailures };
-  })();
+  });
 
   return result;
 }
 
-export function unblockIpAddress(
+export async function unblockIpAddress(
   conn: DatabaseConnection,
   blockId: string,
   adminUserId: string,
   actorIp: string,
-): boolean {
+): Promise<boolean> {
   const now = Date.now();
-  const existing = conn.db
+  const [existing] = await conn.db
     .select()
     .from(blockedIps)
     .where(eq(blockedIps.id, blockId))
-    .get();
+    .limit(1);
   if (!existing) return false;
 
-  conn.sqlite.transaction(() => {
-    conn.db
+  await conn.db.transaction(async (tx) => {
+    await tx
       .update(blockedIps)
       .set({
         isActive: false,
         unblockedAt: now,
         unblockedByAdminId: adminUserId,
       })
-      .where(eq(blockedIps.id, blockId))
-      .run();
+      .where(eq(blockedIps.id, blockId));
 
-    logAudit(conn, {
+    await logAudit(tx as unknown as AppDb, {
       actorUserId: adminUserId,
       action: 'unblock_ip',
       resourceType: 'blocked_ip',
@@ -254,14 +246,14 @@ export function unblockIpAddress(
       details: { unblockedIpAddress: existing.ipAddress },
     });
 
-    logSecurityEvent(conn, {
+    await logSecurityEvent(tx as unknown as AppDb, {
       eventType: 'admin_ip_unblocked',
       severity: 'info',
       ipAddress: existing.ipAddress,
       userId: adminUserId,
       details: { unblockedBy: adminUserId },
     });
-  })();
+  });
 
   return true;
 }

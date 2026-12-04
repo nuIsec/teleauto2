@@ -9,24 +9,24 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-export default function HomePage() {
-  const conn = getDatabase();
+export default async function HomePage() {
+  const conn = await getDatabase();
   const cfg = loadConfig();
   const integrations = getIntegrationStatus(cfg);
 
-  const settings = conn.db
+  const [settings] = await conn.db
     .select()
     .from(platformSettings)
     .where(eq(platformSettings.id, 'default'))
-    .get();
+    .limit(1);
 
-  const plans = conn.db
+  const planRows = await conn.db
     .select()
     .from(subscriptionPlans)
     .where(eq(subscriptionPlans.isActive, true))
-    .orderBy(asc(subscriptionPlans.sortOrder))
-    .all()
-    .map((p) => {
+    .orderBy(asc(subscriptionPlans.sortOrder));
+
+  const plans = planRows.map((p) => {
       let features: string[] = [];
       try {
         features = JSON.parse(p.featuresJson) as string[];

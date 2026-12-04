@@ -7,13 +7,13 @@ import { ThemeToggle } from '@/components/ui/ThemeToggle';
 
 export const dynamic = 'force-dynamic';
 
-export default function TermsPage() {
-  const conn = getDatabase();
-  const settings = conn.db
+export default async function TermsPage() {
+  const conn = await getDatabase();
+  const [settings] = await conn.db
     .select()
     .from(platformSettings)
     .where(eq(platformSettings.id, 'default'))
-    .get();
+    .limit(1);
   const platformName = settings?.platformName || 'TeleBridge';
   const logoUrl = settings?.logoUrl || '';
 

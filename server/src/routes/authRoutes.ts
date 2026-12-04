@@ -5,7 +5,9 @@ import { z } from 'zod';
 import { getIntegrationStatus, loadConfig } from '../config/env.ts';
 import {
   generateId,
+  getAffectedRows,
   getDatabase,
+  type AppDb,
   type DatabaseConnection,
 } from '../database/index.ts';
 import {
@@ -65,11 +67,11 @@ export interface GoogleIdentityProfile {
   expiresAt?: number;
 }
 
-export function completeGoogleUserSignIn(
+export async function completeGoogleUserSignIn(
   conn: DatabaseConnection,
   profile: GoogleIdentityProfile,
   meta: { ipAddress: string; userAgent?: string; encryptionKey: string },
-): { userId: string; role: 'user' | 'admin'; rawSessionToken: string; expiresAt: number } {
+): Promise<{ userId: string; role: 'user' | 'admin'; rawSessionToken: string; expiresAt: number }> {
   if (!profile.emailVerified) {
     throw new Error('Google account email is not verified.');
   }
@@ -78,13 +80,13 @@ export function completeGoogleUserSignIn(
   const now = Date.now();
   const cfg = loadConfig();
 
-  const platform = conn.db
+  const [platform] = await conn.db
     .select()
     .from(platformSettings)
     .where(eq(platformSettings.id, 'default'))
-    .get();
+    .limit(1);
 
-  const existingOauth = conn.db
+  const [existingOauth] = await conn.db
     .select()
     .from(oauthAccounts)
     .where(
@@ -93,21 +95,27 @@ export function completeGoogleUserSignIn(
         eq(oauthAccounts.providerAccountId, profile.sub),
       ),
     )
-    .get();
+    .limit(1);
 
-  const existingUserByEmail = conn.db
+  const [existingUserByEmail] = await conn.db
     .select()
     .from(users)
     .where(eq(users.email, normalizedEmail))
-    .get();
+    .limit(1);
 
   if (!existingOauth && !existingUserByEmail && platform && !platform.allowRegistrations) {
     throw new Error('New registrations are currently disabled by the administrator.');
   }
 
-  const txResult = conn.sqlite.transaction(() => {
+  const txResult = await conn.db.transaction(async (tx) => {
     let user = existingOauth
-      ? conn.db.select().from(users).where(eq(users.id, existingOauth.userId)).get()
+      ? (
+          await tx
+            .select()
+            .from(users)
+            .where(eq(users.id, existingOauth.userId))
+            .limit(1)
+        )[0]
       : existingUserByEmail;
 
     if (user && user.status === 'suspended') {
@@ -120,23 +128,24 @@ export function completeGoogleUserSignIn(
     if (!user) {
       const newUserId = generateId('usr');
       const role: 'user' | 'admin' = isConfiguredAdmin ? 'admin' : 'user';
-      conn.db
-        .insert(users)
-        .values({
-          id: newUserId,
-          email: normalizedEmail,
-          name: profile.name || normalizedEmail.split('@')[0],
-          avatarUrl: profile.picture ?? null,
-          role,
-          status: 'active',
-          lastLoginAt: now,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-      user = conn.db.select().from(users).where(eq(users.id, newUserId)).get()!;
+      await tx.insert(users).values({
+        id: newUserId,
+        email: normalizedEmail,
+        name: profile.name || normalizedEmail.split('@')[0],
+        avatarUrl: profile.picture ?? null,
+        role,
+        status: 'active',
+        lastLoginAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+      [user] = await tx
+        .select()
+        .from(users)
+        .where(eq(users.id, newUserId))
+        .limit(1);
     } else {
-      conn.db
+      await tx
         .update(users)
         .set({
           name: profile.name || user.name,
@@ -144,31 +153,27 @@ export function completeGoogleUserSignIn(
           lastLoginAt: now,
           updatedAt: now,
         })
-        .where(eq(users.id, user.id))
-        .run();
+        .where(eq(users.id, user.id));
     }
 
     if (!existingOauth) {
-      conn.db
-        .insert(oauthAccounts)
-        .values({
-          id: generateId('oa'),
-          userId: user.id,
-          provider: 'google',
-          providerAccountId: profile.sub,
-          accessTokenEnc: profile.accessToken
-            ? encryptSecret(profile.accessToken, meta.encryptionKey)
-            : null,
-          refreshTokenEnc: profile.refreshToken
-            ? encryptSecret(profile.refreshToken, meta.encryptionKey)
-            : null,
-          expiresAt: profile.expiresAt ?? null,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
+      await tx.insert(oauthAccounts).values({
+        id: generateId('oa'),
+        userId: user.id,
+        provider: 'google',
+        providerAccountId: profile.sub,
+        accessTokenEnc: profile.accessToken
+          ? encryptSecret(profile.accessToken, meta.encryptionKey)
+          : null,
+        refreshTokenEnc: profile.refreshToken
+          ? encryptSecret(profile.refreshToken, meta.encryptionKey)
+          : null,
+        expiresAt: profile.expiresAt ?? null,
+        createdAt: now,
+        updatedAt: now,
+      });
     } else {
-      conn.db
+      await tx
         .update(oauthAccounts)
         .set({
           accessTokenEnc: profile.accessToken
@@ -180,29 +185,25 @@ export function completeGoogleUserSignIn(
           expiresAt: profile.expiresAt ?? existingOauth.expiresAt,
           updatedAt: now,
         })
-        .where(eq(oauthAccounts.id, existingOauth.id))
-        .run();
+        .where(eq(oauthAccounts.id, existingOauth.id));
     }
 
     const role: 'user' | 'admin' = user.role === 'admin' ? 'admin' : 'user';
-    ensureUserSubscription(conn, user.id, role);
+    await ensureUserSubscription(tx as unknown as AppDb, user.id, role);
 
     const rawSessionToken = generateSecureToken(32);
     const expiresAt = now + 7 * 24 * 60 * 60 * 1000;
-    conn.db
-      .insert(sessions)
-      .values({
-        id: generateId('ses'),
-        userId: user.id,
-        tokenHash: sha256Hex(rawSessionToken),
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent?.slice(0, 300) ?? null,
-        expiresAt,
-        createdAt: now,
-      })
-      .run();
+    await tx.insert(sessions).values({
+      id: generateId('ses'),
+      userId: user.id,
+      tokenHash: sha256Hex(rawSessionToken),
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent?.slice(0, 300) ?? null,
+      expiresAt,
+      createdAt: now,
+    });
 
-    recordLoginAttempt(conn, {
+    await recordLoginAttempt(tx as unknown as AppDb, {
       email: normalizedEmail,
       ipAddress: meta.ipAddress,
       attemptType: 'google_oauth',
@@ -210,7 +211,7 @@ export function completeGoogleUserSignIn(
       userAgent: meta.userAgent,
     });
 
-    logAudit(conn, {
+    await logAudit(tx as unknown as AppDb, {
       actorUserId: user.id,
       action: 'google_oauth_login',
       resourceType: 'session',
@@ -218,18 +219,21 @@ export function completeGoogleUserSignIn(
     });
 
     return { userId: user.id, role, rawSessionToken, expiresAt };
-  })();
+  });
 
   return txResult;
 }
 
-export function verifyAdminMagicTokenAtomic(
+export async function verifyAdminMagicTokenAtomic(
   conn: DatabaseConnection,
   rawToken: string,
   meta: { ipAddress: string; userAgent?: string },
-): { ok: true; rawSessionToken: string; expiresAt: number; userId: string } | { ok: false; reason: string } {
+): Promise<
+  | { ok: true; rawSessionToken: string; expiresAt: number; userId: string }
+  | { ok: false; reason: string }
+> {
   if (!/^[a-f0-9]{64}$/i.test(rawToken)) {
-    handleInvalidAdminAttempt(conn, {
+    await handleInvalidAdminAttempt(conn, {
       ipAddress: meta.ipAddress,
       email: 'unknown',
       attemptType: 'admin_magic_verify',
@@ -242,8 +246,8 @@ export function verifyAdminMagicTokenAtomic(
   const tokenHash = sha256Hex(rawToken);
   const now = Date.now();
 
-  const tokenRow = conn.sqlite.transaction(() => {
-    const candidate = conn.db
+  const tokenRow = await conn.db.transaction(async (tx) => {
+    const [candidate] = await tx
       .select()
       .from(adminMagicTokens)
       .where(
@@ -253,13 +257,13 @@ export function verifyAdminMagicTokenAtomic(
           gt(adminMagicTokens.expiresAt, now),
         ),
       )
-      .get();
+      .limit(1);
 
     if (!candidate) {
       return null;
     }
 
-    const updated = conn.db
+    const updated = await tx
       .update(adminMagicTokens)
       .set({ usedAt: now })
       .where(
@@ -267,18 +271,17 @@ export function verifyAdminMagicTokenAtomic(
           eq(adminMagicTokens.id, candidate.id),
           isNull(adminMagicTokens.usedAt),
         ),
-      )
-      .run();
+      );
 
-    if (updated.changes !== 1) {
+    if (getAffectedRows(updated) !== 1) {
       return null;
     }
 
     return candidate;
-  })();
+  });
 
   if (!tokenRow) {
-    handleInvalidAdminAttempt(conn, {
+    await handleInvalidAdminAttempt(conn, {
       ipAddress: meta.ipAddress,
       email: 'unknown',
       attemptType: 'admin_magic_verify',
@@ -289,31 +292,28 @@ export function verifyAdminMagicTokenAtomic(
   }
 
   const adminEmail = tokenRow.email.toLowerCase();
-  const sessionResult = conn.sqlite.transaction(() => {
-    let user = conn.db
+  const sessionResult = await conn.db.transaction(async (tx) => {
+    let [user] = await tx
       .select()
       .from(users)
       .where(eq(users.email, adminEmail))
-      .get();
+      .limit(1);
 
     if (!user) {
       const newId = generateId('usr');
-      conn.db
-        .insert(users)
-        .values({
-          id: newId,
-          email: adminEmail,
-          name: 'Platform Administrator',
-          role: 'admin',
-          status: 'active',
-          lastLoginAt: now,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-      user = conn.db.select().from(users).where(eq(users.id, newId)).get()!;
+      await tx.insert(users).values({
+        id: newId,
+        email: adminEmail,
+        name: 'Platform Administrator',
+        role: 'admin',
+        status: 'active',
+        lastLoginAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+      [user] = await tx.select().from(users).where(eq(users.id, newId)).limit(1);
     } else {
-      conn.db
+      await tx
         .update(users)
         .set({
           role: 'admin',
@@ -321,35 +321,31 @@ export function verifyAdminMagicTokenAtomic(
           lastLoginAt: now,
           updatedAt: now,
         })
-        .where(eq(users.id, user.id))
-        .run();
+        .where(eq(users.id, user.id));
     }
 
-    ensureUserSubscription(conn, user.id, 'admin');
+    await ensureUserSubscription(tx as unknown as AppDb, user.id, 'admin');
 
-    const settings = conn.db
+    const [settings] = await tx
       .select()
       .from(adminSettings)
       .where(eq(adminSettings.id, 'default'))
-      .get();
+      .limit(1);
     const sessionTtlDays = settings?.sessionTtlDays ?? 7;
     const rawSessionToken = generateSecureToken(32);
     const expiresAt = now + sessionTtlDays * 24 * 60 * 60 * 1000;
 
-    conn.db
-      .insert(sessions)
-      .values({
-        id: generateId('ses'),
-        userId: user.id,
-        tokenHash: sha256Hex(rawSessionToken),
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent?.slice(0, 300) ?? null,
-        expiresAt,
-        createdAt: now,
-      })
-      .run();
+    await tx.insert(sessions).values({
+      id: generateId('ses'),
+      userId: user.id,
+      tokenHash: sha256Hex(rawSessionToken),
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent?.slice(0, 300) ?? null,
+      expiresAt,
+      createdAt: now,
+    });
 
-    recordLoginAttempt(conn, {
+    await recordLoginAttempt(tx as unknown as AppDb, {
       email: adminEmail,
       ipAddress: meta.ipAddress,
       attemptType: 'admin_magic_verify',
@@ -357,14 +353,14 @@ export function verifyAdminMagicTokenAtomic(
       userAgent: meta.userAgent,
     });
 
-    logSecurityEvent(conn, {
+    await logSecurityEvent(tx as unknown as AppDb, {
       eventType: 'admin_session_established',
       severity: 'info',
       ipAddress: meta.ipAddress,
       userId: user.id,
     });
 
-    logAudit(conn, {
+    await logAudit(tx as unknown as AppDb, {
       actorUserId: user.id,
       action: 'admin_magic_login',
       resourceType: 'session',
@@ -372,7 +368,7 @@ export function verifyAdminMagicTokenAtomic(
     });
 
     return { userId: user.id, rawSessionToken, expiresAt };
-  })();
+  });
 
   return { ok: true, ...sessionResult };
 }
@@ -380,15 +376,15 @@ export function verifyAdminMagicTokenAtomic(
 export function createAuthRouter(): Router {
   const router = Router();
 
-  router.get('/auth/me', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/auth/me', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const cfg = loadConfig();
     const integrations = getIntegrationStatus(cfg);
-    const platform = conn.db
+    const [platform] = await conn.db
       .select()
       .from(platformSettings)
       .where(eq(platformSettings.id, 'default'))
-      .get();
+      .limit(1);
     const brand = {
       platformName: platform?.platformName || 'TeleBridge',
       logoUrl: platform?.logoUrl || '',
@@ -408,8 +404,8 @@ export function createAuthRouter(): Router {
       return;
     }
 
-    const subscription = getUserSubscriptionSummary(conn, req.authUser.id);
-    const usage = getUserUsageMetrics(conn, req.authUser.id);
+    const subscription = await getUserSubscriptionSummary(conn, req.authUser.id);
+    const usage = await getUserUsageMetrics(conn, req.authUser.id);
 
     res.json({
       authenticated: true,
@@ -424,10 +420,10 @@ export function createAuthRouter(): Router {
     });
   });
 
-  router.post('/auth/logout', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.post('/auth/logout', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     if (req.authSessionId) {
-      conn.db.delete(sessions).where(eq(sessions.id, req.authSessionId)).run();
+      await conn.db.delete(sessions).where(eq(sessions.id, req.authSessionId));
     }
     clearSessionCookie(req, res);
     res.json({ ok: true });
@@ -493,7 +489,7 @@ export function createAuthRouter(): Router {
       return;
     }
 
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const clientIp = getClientIp(req);
     const userAgent = req.headers['user-agent'];
 
@@ -520,7 +516,7 @@ export function createAuthRouter(): Router {
         throw new Error('Invalid OIDC nonce.');
       }
 
-      const result = completeGoogleUserSignIn(
+      const result = await completeGoogleUserSignIn(
         conn,
         {
           sub: payload.sub,
@@ -543,7 +539,7 @@ export function createAuthRouter(): Router {
       setSessionCookie(req, res, result.rawSessionToken, 7 * 24 * 60 * 60 * 1000);
       res.redirect('/dash');
     } catch (err) {
-      recordLoginAttempt(conn, {
+      await recordLoginAttempt(conn, {
         email: 'google_oauth',
         ipAddress: clientIp,
         attemptType: 'google_oauth',
@@ -560,7 +556,7 @@ export function createAuthRouter(): Router {
     authRateLimiter,
     blockCheckMiddleware,
     async (req, res) => {
-      const conn = getDatabase();
+      const conn = await getDatabase();
       const cfg = loadConfig();
       const ip = getClientIp(req);
       const userAgent = req.headers['user-agent'];
@@ -576,7 +572,7 @@ export function createAuthRouter(): Router {
 
       const parsed = adminRequestSchema.safeParse(req.body);
       if (!parsed.success) {
-        handleInvalidAdminAttempt(conn, {
+        await handleInvalidAdminAttempt(conn, {
           ipAddress: ip,
           email: typeof req.body?.email === 'string' ? req.body.email : 'invalid',
           attemptType: 'admin_magic_request',
@@ -598,15 +594,15 @@ export function createAuthRouter(): Router {
       }
 
       const matches = timingSafeEqualStr(submittedEmail, configuredAdminEmail);
-      const platform = conn.db
+      const [platform] = await conn.db
         .select()
         .from(platformSettings)
         .where(eq(platformSettings.id, 'default'))
-        .get();
+        .limit(1);
       const platformName = platform?.platformName || 'TeleBridge';
 
       if (!matches) {
-        const result = handleInvalidAdminAttempt(conn, {
+        const result = await handleInvalidAdminAttempt(conn, {
           ipAddress: ip,
           email: submittedEmail,
           attemptType: 'admin_magic_request',
@@ -648,26 +644,23 @@ export function createAuthRouter(): Router {
       const rawToken = generateSecureToken(32);
       const tokenHash = sha256Hex(rawToken);
       const now = Date.now();
-      const settings = conn.db
+      const [settings] = await conn.db
         .select()
         .from(adminSettings)
         .where(eq(adminSettings.id, 'default'))
-        .get();
+        .limit(1);
       const ttlMinutes = settings?.magicLinkTtlMinutes ?? 10;
 
-      conn.db
-        .insert(adminMagicTokens)
-        .values({
-          id: generateId('amt'),
-          email: configuredAdminEmail,
-          tokenHash,
-          ipAddress: ip,
-          expiresAt: now + ttlMinutes * 60 * 1000,
-          createdAt: now,
-        })
-        .run();
+      await conn.db.insert(adminMagicTokens).values({
+        id: generateId('amt'),
+        email: configuredAdminEmail,
+        tokenHash,
+        ipAddress: ip,
+        expiresAt: now + ttlMinutes * 60 * 1000,
+        createdAt: now,
+      });
 
-      recordLoginAttempt(conn, {
+      await recordLoginAttempt(conn, {
         email: configuredAdminEmail,
         ipAddress: ip,
         attemptType: 'admin_magic_request',
@@ -727,7 +720,7 @@ export function createAuthRouter(): Router {
     authRateLimiter,
     blockCheckMiddleware,
     async (req, res) => {
-      const conn = getDatabase();
+      const conn = await getDatabase();
       const ip = getClientIp(req);
       const userAgent = req.headers['user-agent'];
 
@@ -737,7 +730,7 @@ export function createAuthRouter(): Router {
       }
 
       const token = typeof req.query.token === 'string' ? req.query.token : '';
-      const result = verifyAdminMagicTokenAtomic(conn, token, {
+      const result = await verifyAdminMagicTokenAtomic(conn, token, {
         ipAddress: ip,
         userAgent,
       });
@@ -747,11 +740,11 @@ export function createAuthRouter(): Router {
         return;
       }
 
-      const settings = conn.db
+      const [settings] = await conn.db
         .select()
         .from(adminSettings)
         .where(eq(adminSettings.id, 'default'))
-        .get();
+        .limit(1);
       const ttlMs = (settings?.sessionTtlDays ?? 7) * 24 * 60 * 60 * 1000;
 
       setSessionCookie(req, res, result.rawSessionToken, ttlMs);

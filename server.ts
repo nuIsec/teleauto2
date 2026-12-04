@@ -90,8 +90,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // Initialize SQLite database, run migrations, and seed initial plans/settings
-  const conn = getDatabase();
+  // Initialize MySQL database connection (or local fallback when unset), run migrations, and seed initial plans/settings
+  const conn = await getDatabase();
 
   const dev = !cfg.isProduction;
   const nextApp = next({ dev, hostname: cfg.host, port: cfg.port });
@@ -113,7 +113,7 @@ async function main(): Promise<void> {
       host: cfg.host,
       port: cfg.port,
       nodeEnv: cfg.nodeEnv,
-      databasePath: conn.dbPath,
+      databaseDriver: conn.driver,
     });
   });
 
@@ -124,13 +124,15 @@ async function main(): Promise<void> {
       getMtprotoManager(conn).shutdownAll(),
     ]);
     server.close(() => {
-      try {
-        conn.sqlite.close();
-      } catch {
-        // ignore close error
-      }
-      logStructured('info', 'graceful_shutdown_complete', { signal });
-      process.exit(0);
+      void conn
+        .close()
+        .catch(() => {
+          // ignore close error
+        })
+        .finally(() => {
+          logStructured('info', 'graceful_shutdown_complete', { signal });
+          process.exit(0);
+        });
     });
   };
 

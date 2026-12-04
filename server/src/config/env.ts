@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
 
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const EPHEMERAL_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
@@ -9,8 +8,12 @@ export interface AppConfig {
   isProduction: boolean;
   host: string;
   port: number;
-  databaseUrl: string;
-  databasePath: string;
+  databaseHost: string;
+  databaseUser: string;
+  databaseName: string;
+  databasePassword: string;
+  databasePort: number;
+  hasMysqlConfig: boolean;
   appUrl: string;
   trustProxy: boolean | number;
   sessionSecret: string;
@@ -30,15 +33,6 @@ export interface AppConfig {
   telegramApiId: number | null;
   telegramApiHash: string;
   telegramMtprotoTimeoutMs: number;
-}
-
-export function resolveDatabasePath(databaseUrl: string): string {
-  const raw = databaseUrl.trim();
-  const stripped = raw.startsWith('file:') ? raw.slice(5) : raw;
-  if (!stripped || stripped === ':memory:') {
-    return stripped || ':memory:';
-  }
-  return path.isAbsolute(stripped) ? stripped : path.resolve(process.cwd(), stripped);
 }
 
 export function parseTelegramApiId(raw: string | undefined): number | null {
@@ -66,8 +60,16 @@ export function loadConfig(): AppConfig {
   const parsedPort = process.env.PORT ? Number(process.env.PORT) : 3000;
   const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 
-  const databaseUrl = process.env.DATABASE_URL || 'file:./data/app.db';
-  const databasePath = resolveDatabasePath(databaseUrl);
+  const databaseHost = (process.env.DATABASE_HOST || '').trim();
+  const databaseUser = (process.env.DATABASE_USER || '').trim();
+  const databaseName = (process.env.DATABASE_NAME || '').trim();
+  const databasePassword = process.env.DATABASE_PASSWORD ?? '';
+  const parsedDbPort = Number(process.env.DATABASE_PORT || 3306);
+  const databasePort =
+    Number.isFinite(parsedDbPort) && parsedDbPort > 0 && parsedDbPort <= 65535
+      ? Math.floor(parsedDbPort)
+      : 3306;
+  const hasMysqlConfig = Boolean(databaseHost && databaseUser && databaseName);
 
   const trustProxyEnv = process.env.TRUST_PROXY;
   let trustProxy: boolean | number = 1;
@@ -99,8 +101,12 @@ export function loadConfig(): AppConfig {
     isProduction,
     host,
     port,
-    databaseUrl,
-    databasePath,
+    databaseHost,
+    databaseUser,
+    databaseName,
+    databasePassword,
+    databasePort,
+    hasMysqlConfig,
     appUrl,
     trustProxy,
     sessionSecret,
@@ -131,6 +137,7 @@ export interface IntegrationStatus {
   telegramWebhookConfigured: boolean;
   telegramMtprotoConfigured: boolean;
   persistentSecretsConfigured: boolean;
+  mysqlConfigured: boolean;
 }
 
 export function getIntegrationStatus(cfg: AppConfig): IntegrationStatus {
@@ -148,6 +155,7 @@ export function getIntegrationStatus(cfg: AppConfig): IntegrationStatus {
     persistentSecretsConfigured: Boolean(
       process.env.SESSION_SECRET?.trim() && process.env.ENCRYPTION_KEY?.trim(),
     ),
+    mysqlConfigured: cfg.hasMysqlConfig,
   };
 }
 
@@ -155,8 +163,20 @@ export function validateStartupConfig(cfg: AppConfig): { warnings: string[]; err
   const warnings: string[] = [];
   const errors: string[] = [];
 
-  if (!cfg.databaseUrl) {
-    errors.push('DATABASE_URL is required (for example: file:./data/app.db).');
+  const anyDbFieldSet = Boolean(
+    cfg.databaseHost ||
+      cfg.databaseUser ||
+      cfg.databaseName ||
+      cfg.databasePassword,
+  );
+  if (anyDbFieldSet && (!cfg.databaseHost || !cfg.databaseUser || !cfg.databaseName)) {
+    errors.push(
+      'Incomplete MySQL configuration: DATABASE_HOST, DATABASE_USER, and DATABASE_NAME are all required when configuring MySQL.',
+    );
+  } else if (!anyDbFieldSet) {
+    warnings.push(
+      'MySQL credentials (DATABASE_HOST, DATABASE_USER, DATABASE_NAME, DATABASE_PASSWORD) are not set; using local fallback storage.',
+    );
   }
 
   if (cfg.isProduction && !process.env.PORT) {

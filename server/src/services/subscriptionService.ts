@@ -1,5 +1,5 @@
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
-import { generateId, type DatabaseConnection } from '../database/index.ts';
+import { generateId, type AppDb, type DatabaseConnection } from '../database/index.ts';
 import {
   importRecords,
   invitationCampaigns,
@@ -34,27 +34,30 @@ export interface SubscriptionSummary {
   limits: EffectiveLimits;
 }
 
-export function ensureUserSubscription(
-  conn: DatabaseConnection,
+export async function ensureUserSubscription(
+  connOrDb: DatabaseConnection | AppDb,
   userId: string,
   role: 'user' | 'admin' = 'user',
-): void {
-  const existing = conn.db
+): Promise<void> {
+  const db = 'db' in connOrDb ? connOrDb.db : connOrDb;
+  const [existing] = await db
     .select()
     .from(subscriptions)
     .where(eq(subscriptions.userId, userId))
-    .get();
+    .limit(1);
 
   if (existing) return;
 
   const targetPlanId = role === 'admin' ? 'plan_enterprise' : 'plan_free';
-  const plan =
-    conn.db
-      .select()
-      .from(subscriptionPlans)
-      .where(eq(subscriptionPlans.id, targetPlanId))
-      .get() ||
-    conn.db.select().from(subscriptionPlans).limit(1).get();
+  const [primaryPlan] = await db
+    .select()
+    .from(subscriptionPlans)
+    .where(eq(subscriptionPlans.id, targetPlanId))
+    .limit(1);
+  const [fallbackPlan] = primaryPlan
+    ? [primaryPlan]
+    : await db.select().from(subscriptionPlans).limit(1);
+  const plan = primaryPlan || fallbackPlan;
 
   if (!plan) return;
 
@@ -62,28 +65,25 @@ export function ensureUserSubscription(
   const durationDays = role === 'admin' ? 365 : 30;
   const expiresAt = now + durationDays * 24 * 60 * 60 * 1000;
 
-  conn.db
-    .insert(subscriptions)
-    .values({
-      id: generateId('sub'),
-      userId,
-      planId: plan.id,
-      status: 'active',
-      paymentStatus: role === 'admin' ? 'manual' : 'free',
-      startDate: now,
-      expiresAt,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .run();
+  await db.insert(subscriptions).values({
+    id: generateId('sub'),
+    userId,
+    planId: plan.id,
+    status: 'active',
+    paymentStatus: role === 'admin' ? 'manual' : 'free',
+    startDate: now,
+    expiresAt,
+    createdAt: now,
+    updatedAt: now,
+  });
 }
 
-export function getUserSubscriptionSummary(
+export async function getUserSubscriptionSummary(
   conn: DatabaseConnection,
   userId: string,
-): SubscriptionSummary | null {
+): Promise<SubscriptionSummary | null> {
   const now = Date.now();
-  const row = conn.db
+  const [row] = await conn.db
     .select({
       sub: subscriptions,
       plan: subscriptionPlans,
@@ -92,8 +92,7 @@ export function getUserSubscriptionSummary(
     .innerJoin(subscriptionPlans, eq(subscriptions.planId, subscriptionPlans.id))
     .where(eq(subscriptions.userId, userId))
     .orderBy(desc(subscriptions.createdAt))
-    .limit(1)
-    .get();
+    .limit(1);
 
   if (!row) return null;
 
@@ -102,11 +101,10 @@ export function getUserSubscriptionSummary(
 
   if (effectiveStatus === 'active' && sub.expiresAt <= now) {
     effectiveStatus = 'expired';
-    conn.db
+    await conn.db
       .update(subscriptions)
       .set({ status: 'expired', updatedAt: now })
-      .where(eq(subscriptions.id, sub.id))
-      .run();
+      .where(eq(subscriptions.id, sub.id));
   }
 
   const isExpired = effectiveStatus === 'expired' || sub.expiresAt <= now;
@@ -166,10 +164,10 @@ export interface UserUsageMetrics {
   channelLookupsToday: number;
 }
 
-export function getUserUsageMetrics(
+export async function getUserUsageMetrics(
   conn: DatabaseConnection,
   userId: string,
-): UserUsageMetrics {
+): Promise<UserUsageMetrics> {
   const now = new Date();
   const monthStart = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
@@ -178,7 +176,7 @@ export function getUserUsageMetrics(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
   ).getTime();
 
-  const importedCountRow = conn.db
+  const [importedCountRow] = await conn.db
     .select({ count: sql<number>`count(*)` })
     .from(importRecords)
     .where(
@@ -188,10 +186,9 @@ export function getUserUsageMetrics(
         eq(importRecords.isDuplicate, false),
         gte(importRecords.createdAt, monthStart),
       ),
-    )
-    .get();
+    );
 
-  const campaignsCountRow = conn.db
+  const [campaignsCountRow] = await conn.db
     .select({ count: sql<number>`count(*)` })
     .from(invitationCampaigns)
     .where(
@@ -199,10 +196,9 @@ export function getUserUsageMetrics(
         eq(invitationCampaigns.userId, userId),
         gte(invitationCampaigns.createdAt, monthStart),
       ),
-    )
-    .get();
+    );
 
-  const lookupsCountRow = conn.db
+  const [lookupsCountRow] = await conn.db
     .select({ count: sql<number>`count(*)` })
     .from(telegramApiLogs)
     .where(
@@ -211,8 +207,7 @@ export function getUserUsageMetrics(
         eq(telegramApiLogs.method, 'getChat'),
         gte(telegramApiLogs.createdAt, dayStart),
       ),
-    )
-    .get();
+    );
 
   return {
     importedIdsThisMonth: Number(importedCountRow?.count ?? 0),
@@ -221,13 +216,13 @@ export function getUserUsageMetrics(
   };
 }
 
-export function checkSubscriptionAllowance(
+export async function checkSubscriptionAllowance(
   conn: DatabaseConnection,
   userId: string,
   action: 'import_ids' | 'create_campaign' | 'channel_lookup',
   amount = 1,
-): { allowed: boolean; reason?: string; summary?: SubscriptionSummary } {
-  const summary = getUserSubscriptionSummary(conn, userId);
+): Promise<{ allowed: boolean; reason?: string; summary?: SubscriptionSummary }> {
+  const summary = await getUserSubscriptionSummary(conn, userId);
   if (!summary) {
     return {
       allowed: false,
@@ -242,7 +237,7 @@ export function checkSubscriptionAllowance(
     };
   }
 
-  const usage = getUserUsageMetrics(conn, userId);
+  const usage = await getUserUsageMetrics(conn, userId);
 
   if (action === 'import_ids') {
     if (usage.importedIdsThisMonth + amount > summary.limits.maxImportedIdsPerMonth) {

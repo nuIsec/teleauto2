@@ -122,7 +122,8 @@ export function verifyCsrfOrigin(
     next();
     return;
   }
-  if (req.path === '/api/telegram/webhook' || req.path === '/telegram/webhook') {
+  const fullPath = req.originalUrl.split('?')[0] || req.path;
+  if (fullPath === '/api/telegram/webhook' || req.path === '/telegram/webhook') {
     next();
     return;
   }
@@ -186,71 +187,80 @@ export async function blockCheckMiddleware(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  if (!req.path.startsWith('/api/auth/admin')) {
+  const fullPath = req.originalUrl.split('?')[0] || req.path;
+  if (!fullPath.startsWith('/api/auth/admin')) {
     next();
     return;
   }
-  const conn = getDatabase();
-  const ip = getClientIp(req);
-  if (await isIpBlocked(conn, ip)) {
-    if (req.path.endsWith('/verify')) {
-      res.redirect('/login-admin?error=invalid_or_expired');
+  try {
+    const conn = await getDatabase();
+    const ip = getClientIp(req);
+    if (await isIpBlocked(conn, ip)) {
+      if (fullPath.endsWith('/verify')) {
+        res.redirect('/login-admin?error=invalid_or_expired');
+        return;
+      }
+      res.json({
+        ok: true,
+        message:
+          'If the submitted address is authorized, a verification link has been sent.',
+      });
       return;
     }
-    res.json({
-      ok: true,
-      message:
-        'If the submitted address is authorized, a verification link has been sent.',
-    });
-    return;
+    next();
+  } catch (err) {
+    next(err);
   }
-  next();
 }
 
-export function attachAuthUser(
+export async function attachAuthUser(
   req: RequestWithAuth,
   _res: Response,
   next: NextFunction,
-): void {
+): Promise<void> {
   const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
   if (!rawToken || typeof rawToken !== 'string') {
     next();
     return;
   }
 
-  const conn = getDatabase();
-  const tokenHash = sha256Hex(rawToken);
-  const now = Date.now();
+  try {
+    const conn = await getDatabase();
+    const tokenHash = sha256Hex(rawToken);
+    const now = Date.now();
 
-  const row = conn.db
-    .select({
-      sessionId: sessions.id,
-      user: users,
-    })
-    .from(sessions)
-    .innerJoin(users, eq(sessions.userId, users.id))
-    .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)))
-    .get();
+    const [row] = await conn.db
+      .select({
+        sessionId: sessions.id,
+        user: users,
+      })
+      .from(sessions)
+      .innerJoin(users, eq(sessions.userId, users.id))
+      .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)))
+      .limit(1);
 
-  if (row) {
-    req.authSessionId = row.sessionId;
-    req.authUser = {
-      id: row.user.id,
-      email: row.user.email,
-      name: row.user.name,
-      avatarUrl: row.user.avatarUrl,
-      role: row.user.role === 'admin' ? 'admin' : 'user',
-      status: row.user.status === 'suspended' ? 'suspended' : 'active',
-    };
+    if (row) {
+      req.authSessionId = row.sessionId;
+      req.authUser = {
+        id: row.user.id,
+        email: row.user.email,
+        name: row.user.name,
+        avatarUrl: row.user.avatarUrl,
+        role: row.user.role === 'admin' ? 'admin' : 'user',
+        status: row.user.status === 'suspended' ? 'suspended' : 'active',
+      };
+    }
+    next();
+  } catch (err) {
+    next(err);
   }
-  next();
 }
 
-export function requireAuth(
+export async function requireAuth(
   req: RequestWithAuth,
   res: Response,
   next: NextFunction,
-): void {
+): Promise<void> {
   if (!req.authUser) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -260,21 +270,25 @@ export function requireAuth(
     return;
   }
 
-  const conn = getDatabase();
-  const settings = conn.db
-    .select()
-    .from(platformSettings)
-    .where(eq(platformSettings.id, 'default'))
-    .get();
-  if (settings?.maintenanceMode && req.authUser.role !== 'admin') {
-    res.status(503).json({
-      error: 'Platform is temporarily in maintenance mode.',
-      maintenanceMode: true,
-    });
-    return;
-  }
+  try {
+    const conn = await getDatabase();
+    const [settings] = await conn.db
+      .select()
+      .from(platformSettings)
+      .where(eq(platformSettings.id, 'default'))
+      .limit(1);
+    if (settings?.maintenanceMode && req.authUser.role !== 'admin') {
+      res.status(503).json({
+        error: 'Platform is temporarily in maintenance mode.',
+        maintenanceMode: true,
+      });
+      return;
+    }
 
-  next();
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 export function requireAdmin(

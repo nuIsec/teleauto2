@@ -42,11 +42,11 @@ export function createMtprotoRouter(): Router {
   const router = Router();
   router.use('/mtproto', requireAuth);
 
-  router.get('/mtproto/status', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/mtproto/status', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const cfg = loadConfig();
     const integrations = getIntegrationStatus(cfg);
-    const accounts = listUserTelegramAccounts(conn, req.authUser!.id);
+    const accounts = await listUserTelegramAccounts(conn, req.authUser!.id);
 
     res.json({
       configured: integrations.telegramMtprotoConfigured,
@@ -68,7 +68,7 @@ export function createMtprotoRouter(): Router {
         return;
       }
 
-      const conn = getDatabase();
+      const conn = await getDatabase();
       const manager = getMtprotoManager(conn);
 
       try {
@@ -103,7 +103,7 @@ export function createMtprotoRouter(): Router {
         return;
       }
 
-      const conn = getDatabase();
+      const conn = await getDatabase();
       const manager = getMtprotoManager(conn);
 
       try {
@@ -127,7 +127,7 @@ export function createMtprotoRouter(): Router {
 
   router.post('/mtproto/accounts/:id/verify', async (req: RequestWithAuth, res) => {
     const accountId = paramStr(req.params.id);
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const manager = getMtprotoManager(conn);
 
     try {
@@ -148,7 +148,7 @@ export function createMtprotoRouter(): Router {
 
   router.post('/mtproto/accounts/:id/revoke', async (req: RequestWithAuth, res) => {
     const accountId = paramStr(req.params.id);
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const manager = getMtprotoManager(conn);
 
     const revoked = await manager.revokeAccount({
@@ -168,7 +168,7 @@ export function createMtprotoRouter(): Router {
 
   router.delete('/mtproto/accounts/:id', async (req: RequestWithAuth, res) => {
     const accountId = paramStr(req.params.id);
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const manager = getMtprotoManager(conn);
 
     const removed = await manager.disconnectAccount({

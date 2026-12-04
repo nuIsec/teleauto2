@@ -383,7 +383,7 @@ export class MtprotoClientManager {
     }
 
     const initPromise = (async () => {
-      const { sessionString } = getAuthorizedDecryptedSession(this.conn, {
+      const { sessionString } = await getAuthorizedDecryptedSession(this.conn, {
         userId: params.userId,
         accountId: params.accountId,
       });
@@ -399,7 +399,7 @@ export class MtprotoClientManager {
         await withTimeout(client.connect(), creds.timeoutMs);
         const authorized = await withTimeout(client.checkAuthorization(), creds.timeoutMs);
         if (!authorized) {
-          revokeTelegramAccountSession(this.conn, {
+          await revokeTelegramAccountSession(this.conn, {
             accountId: params.accountId,
             userId: params.userId,
             actorUserId: params.userId,
@@ -419,7 +419,7 @@ export class MtprotoClientManager {
         await this.safeCloseClient(client);
         const mapped = mapTelegramMtprotoError(err);
         if (mapped.code === 'SESSION_REVOKED') {
-          revokeTelegramAccountSession(this.conn, {
+          await revokeTelegramAccountSession(this.conn, {
             accountId: params.accountId,
             userId: params.userId,
             actorUserId: params.userId,
@@ -474,7 +474,7 @@ export class MtprotoClientManager {
       );
 
       const tempSessionString = client.exportSessionString();
-      const { challengeId, expiresAt } = createMtprotoAuthChallenge(this.conn, {
+      const { challengeId, expiresAt } = await createMtprotoAuthChallenge(this.conn, {
         userId: params.userId,
         tempSessionString,
         phoneNumber: params.phoneNumber,
@@ -482,7 +482,7 @@ export class MtprotoClientManager {
         isCodeViaApp: sent.isCodeViaApp,
       });
 
-      logAudit(this.conn, {
+      await logAudit(this.conn, {
         actorUserId: params.userId,
         action: 'mtproto_auth_challenge_started',
         resourceType: 'telegram_account',
@@ -518,7 +518,7 @@ export class MtprotoClientManager {
     }
 
     const creds = this.getCredentials();
-    const challenge = consumeMtprotoAuthChallenge(this.conn, {
+    const challenge = await consumeMtprotoAuthChallenge(this.conn, {
       challengeId: params.challengeId,
       userId: params.userId,
     });
@@ -546,7 +546,7 @@ export class MtprotoClientManager {
         );
       }
 
-      return saveEncryptedTelegramAccount(this.conn, {
+      return await saveEncryptedTelegramAccount(this.conn, {
         userId: params.userId,
         rawSessionString: savedSession,
         telegramUserId: profile.telegramUserId || null,
@@ -574,7 +574,7 @@ export class MtprotoClientManager {
 
     try {
       const profile = await withTimeout(client.getSelfProfile(), creds.timeoutMs);
-      const updated = updateAccountLastConnected(
+      const updated = await updateAccountLastConnected(
         this.conn,
         params.accountId,
         params.userId,
@@ -584,7 +584,7 @@ export class MtprotoClientManager {
         throw new MtprotoServiceError('Telegram account record not found.', 404);
       }
 
-      logAudit(this.conn, {
+      await logAudit(this.conn, {
         actorUserId: params.userId,
         action: 'mtproto_connection_verified',
         resourceType: 'telegram_account',
@@ -597,7 +597,7 @@ export class MtprotoClientManager {
       const mapped = mapTelegramMtprotoError(err);
       if (mapped.code === 'SESSION_REVOKED') {
         await this.evictClient(params.userId, params.accountId);
-        revokeTelegramAccountSession(this.conn, {
+        await revokeTelegramAccountSession(this.conn, {
           accountId: params.accountId,
           userId: params.userId,
           actorUserId: params.userId,
@@ -628,7 +628,7 @@ export class MtprotoClientManager {
       }
     }
 
-    return revokeTelegramAccountSession(this.conn, {
+    return await revokeTelegramAccountSession(this.conn, {
       accountId: params.accountId,
       userId: params.userId,
       actorUserId: params.actorUserId,
@@ -658,7 +658,7 @@ export class MtprotoClientManager {
       // Attempt best-effort remote logout only if credentials + session are valid
       try {
         const creds = this.getCredentials();
-        const { sessionString } = getAuthorizedDecryptedSession(this.conn, {
+        const { sessionString } = await getAuthorizedDecryptedSession(this.conn, {
           userId: params.userId,
           accountId: params.accountId,
         });
@@ -681,7 +681,7 @@ export class MtprotoClientManager {
       }
     }
 
-    return deleteAndScrubTelegramAccount(this.conn, {
+    return await deleteAndScrubTelegramAccount(this.conn, {
       accountId: params.accountId,
       userId: params.userId,
       ipAddress: params.ipAddress,

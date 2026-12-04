@@ -829,6 +829,8 @@ export function AdminDashboardApp() {
                                 | 'suspended'
                                 | 'canceled') || 'active',
                             );
+                            setAssignExtendDays(30);
+                            setCustomMaxIds('');
                           }}
                           className="rounded-lg border border-zinc-200 px-2.5 py-1 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/5"
                         >
@@ -1112,9 +1114,9 @@ export function AdminDashboardApp() {
                         />
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-3 gap-3">
                       <div>
-                        <label className="block text-zinc-600 dark:text-zinc-400">Campaigns / Month</label>
+                        <label className="block text-zinc-600 dark:text-zinc-400">Campaigns / Mo</label>
                         <input
                           type="number"
                           min={0}
@@ -1130,7 +1132,7 @@ export function AdminDashboardApp() {
                         />
                       </div>
                       <div>
-                        <label className="block text-zinc-600 dark:text-zinc-400">Max Campaign Size</label>
+                        <label className="block text-zinc-600 dark:text-zinc-400">Max Size</label>
                         <input
                           type="number"
                           min={1}
@@ -1140,6 +1142,22 @@ export function AdminDashboardApp() {
                             setEditingPlan({
                               ...editingPlan,
                               maxCampaignSize: Number(e.target.value),
+                            })
+                          }
+                          className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-zinc-600 dark:text-zinc-400">Lookups / Day</label>
+                        <input
+                          type="number"
+                          min={1}
+                          required
+                          value={editingPlan.maxChannelLookupsPerDay ?? 25}
+                          onChange={(e) =>
+                            setEditingPlan({
+                              ...editingPlan,
+                              maxChannelLookupsPerDay: Number(e.target.value),
                             })
                           }
                           className="mt-1 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-zinc-950 dark:border-white/10 dark:bg-[#09090B] dark:text-white"

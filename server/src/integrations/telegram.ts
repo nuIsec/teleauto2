@@ -84,10 +84,12 @@ export class TelegramServiceError extends Error {
   }
 }
 
-export function resolveTelegramCredentials(conn: DatabaseConnection): {
+export async function resolveTelegramCredentials(
+  conn: DatabaseConnection,
+): Promise<{
   botToken: string;
   webhookSecret: string;
-} {
+}> {
   const cfg = loadConfig();
   if (cfg.telegramBotToken) {
     return {
@@ -95,11 +97,11 @@ export function resolveTelegramCredentials(conn: DatabaseConnection): {
       webhookSecret: cfg.telegramWebhookSecret,
     };
   }
-  const settings = conn.db
+  const [settings] = await conn.db
     .select()
     .from(platformSettings)
     .where(eq(platformSettings.id, 'default'))
-    .get();
+    .limit(1);
 
   const botToken = settings?.telegramBotTokenEnc
     ? decryptSecret(settings.telegramBotTokenEnc, cfg.encryptionKey)
@@ -127,9 +129,9 @@ export class TelegramBotClient {
     this.tokenOverride = options?.botToken;
   }
 
-  private getToken(): string {
+  private async getToken(): Promise<string> {
     if (this.tokenOverride) return this.tokenOverride;
-    const { botToken } = resolveTelegramCredentials(this.conn);
+    const { botToken } = await resolveTelegramCredentials(this.conn);
     if (!botToken) {
       throw new TelegramServiceError(
         'Telegram Bot API is not configured. Add TELEGRAM_BOT_TOKEN in your environment or Platform Settings.',
@@ -144,7 +146,7 @@ export class TelegramBotClient {
     payload: Record<string, unknown> = {},
     context: { userId?: string | null; chatRef?: string | null } = {},
   ): Promise<T> {
-    const token = this.getToken();
+    const token = await this.getToken();
     const url = `https://api.telegram.org/bot${token}/${method}`;
     const started = Date.now();
     let httpStatus = 0;
@@ -159,20 +161,17 @@ export class TelegramBotClient {
       const body = (await response.json()) as TelegramApiResponse<T>;
       const durationMs = Date.now() - started;
 
-      this.conn.db
-        .insert(telegramApiLogs)
-        .values({
-          id: generateId('tlog'),
-          userId: context.userId ?? null,
-          method,
-          chatRef: context.chatRef ?? null,
-          ok: Boolean(body.ok),
-          httpStatus,
-          errorDescription: body.ok ? null : body.description || 'Unknown error',
-          durationMs,
-          createdAt: Date.now(),
-        })
-        .run();
+      await this.conn.db.insert(telegramApiLogs).values({
+        id: generateId('tlog'),
+        userId: context.userId ?? null,
+        method,
+        chatRef: context.chatRef ?? null,
+        ok: Boolean(body.ok),
+        httpStatus,
+        errorDescription: body.ok ? null : body.description || 'Unknown error',
+        durationMs,
+        createdAt: Date.now(),
+      });
 
       if (!body.ok || body.result === undefined) {
         const retryAfter = body.parameters?.retry_after;
@@ -189,20 +188,17 @@ export class TelegramBotClient {
         throw err;
       }
       const message = err instanceof Error ? err.message : 'Network error calling Telegram API';
-      this.conn.db
-        .insert(telegramApiLogs)
-        .values({
-          id: generateId('tlog'),
-          userId: context.userId ?? null,
-          method,
-          chatRef: context.chatRef ?? null,
-          ok: false,
-          httpStatus,
-          errorDescription: message,
-          durationMs: Date.now() - started,
-          createdAt: Date.now(),
-        })
-        .run();
+      await this.conn.db.insert(telegramApiLogs).values({
+        id: generateId('tlog'),
+        userId: context.userId ?? null,
+        method,
+        chatRef: context.chatRef ?? null,
+        ok: false,
+        httpStatus,
+        errorDescription: message,
+        durationMs: Date.now() - started,
+        createdAt: Date.now(),
+      });
       throw new TelegramServiceError(message, 502);
     }
   }
@@ -361,7 +357,7 @@ export class TelegramBotClient {
   async getFileBytes(
     fileId: string,
   ): Promise<{ buffer: Buffer; contentType: string }> {
-    const token = this.getToken();
+    const token = await this.getToken();
     const fileInfo = await this.callMethod<{ file_path?: string }>('getFile', {
       file_id: fileId,
     });

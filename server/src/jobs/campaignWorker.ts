@@ -1,5 +1,9 @@
 import { and, asc, eq, isNull, lte, notInArray } from 'drizzle-orm';
-import { generateId, type DatabaseConnection } from '../database/index.ts';
+import {
+  generateId,
+  getAffectedRows,
+  type DatabaseConnection,
+} from '../database/index.ts';
 import {
   importRecords,
   invitationCampaigns,
@@ -31,7 +35,11 @@ export class CampaignWorker {
 
   start(pollIntervalMs = 1500): void {
     if (this.timer) return;
-    this.recoverInterruptedCampaigns();
+    void this.recoverInterruptedCampaigns().catch((err) => {
+      logStructured('error', 'campaign_worker_recovery_error', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
     this.timer = setInterval(() => {
       void this.tick();
     }, pollIntervalMs);
@@ -51,9 +59,9 @@ export class CampaignWorker {
     logStructured('info', 'campaign_worker_stopped');
   }
 
-  recoverInterruptedCampaigns(): number {
+  async recoverInterruptedCampaigns(): Promise<number> {
     const now = Date.now();
-    const res = this.conn.db
+    const res = await this.conn.db
       .update(invitationCampaigns)
       .set({
         nextProcessAt: now,
@@ -64,9 +72,8 @@ export class CampaignWorker {
           eq(invitationCampaigns.status, 'running'),
           isNull(invitationCampaigns.completedAt),
         ),
-      )
-      .run();
-    return res.changes;
+      );
+    return getAffectedRows(res);
   }
 
   async tick(): Promise<void> {
@@ -74,7 +81,7 @@ export class CampaignWorker {
     this.isTicking = true;
     try {
       const now = Date.now();
-      const dueCampaigns = this.conn.db
+      const dueCampaigns = await this.conn.db
         .select()
         .from(invitationCampaigns)
         .where(
@@ -84,8 +91,7 @@ export class CampaignWorker {
           ),
         )
         .orderBy(asc(invitationCampaigns.nextProcessAt))
-        .limit(3)
-        .all();
+        .limit(3);
 
       for (const campaign of dueCampaigns) {
         if (this.shuttingDown) break;
@@ -102,18 +108,18 @@ export class CampaignWorker {
 
   async processNextRecordForCampaign(campaignId: string): Promise<boolean> {
     const now = Date.now();
-    const campaign = this.conn.db
+    const [campaign] = await this.conn.db
       .select()
       .from(invitationCampaigns)
       .where(eq(invitationCampaigns.id, campaignId))
-      .get();
+      .limit(1);
 
     if (!campaign || campaign.status !== 'running') {
       return false;
     }
 
     if (campaign.processedCount >= campaign.maxSize) {
-      this.conn.db
+      await this.conn.db
         .update(invitationCampaigns)
         .set({
           status: 'completed',
@@ -121,21 +127,19 @@ export class CampaignWorker {
           nextProcessAt: null,
           updatedAt: now,
         })
-        .where(eq(invitationCampaigns.id, campaign.id))
-        .run();
+        .where(eq(invitationCampaigns.id, campaign.id));
       return false;
     }
 
-    const processedRows = this.conn.db
+    const processedRows = await this.conn.db
       .select({ targetIdentifier: invitationEvents.targetIdentifier })
       .from(invitationEvents)
-      .where(eq(invitationEvents.campaignId, campaign.id))
-      .all();
+      .where(eq(invitationEvents.campaignId, campaign.id));
 
     const processedSet = processedRows.map((r) => r.targetIdentifier);
 
-    const nextRecordQuery = processedSet.length > 0
-      ? this.conn.db
+    const [nextRecordQuery] = processedSet.length > 0
+      ? await this.conn.db
           .select()
           .from(importRecords)
           .where(
@@ -148,8 +152,7 @@ export class CampaignWorker {
           )
           .orderBy(asc(importRecords.rowNumber))
           .limit(1)
-          .get()
-      : this.conn.db
+      : await this.conn.db
           .select()
           .from(importRecords)
           .where(
@@ -160,11 +163,10 @@ export class CampaignWorker {
             ),
           )
           .orderBy(asc(importRecords.rowNumber))
-          .limit(1)
-          .get();
+          .limit(1);
 
     if (!nextRecordQuery || !nextRecordQuery.normalizedId) {
-      this.conn.db
+      await this.conn.db
         .update(invitationCampaigns)
         .set({
           status: 'completed',
@@ -172,19 +174,18 @@ export class CampaignWorker {
           nextProcessAt: null,
           updatedAt: now,
         })
-        .where(eq(invitationCampaigns.id, campaign.id))
-        .run();
+        .where(eq(invitationCampaigns.id, campaign.id));
       return false;
     }
 
-    const community = this.conn.db
+    const [community] = await this.conn.db
       .select()
       .from(telegramCommunities)
       .where(eq(telegramCommunities.id, campaign.communityId))
-      .get();
+      .limit(1);
 
     if (!community) {
-      this.conn.db
+      await this.conn.db
         .update(invitationCampaigns)
         .set({
           status: 'failed',
@@ -192,8 +193,7 @@ export class CampaignWorker {
           nextProcessAt: null,
           updatedAt: now,
         })
-        .where(eq(invitationCampaigns.id, campaign.id))
-        .run();
+        .where(eq(invitationCampaigns.id, campaign.id));
       return false;
     }
 
@@ -213,24 +213,21 @@ export class CampaignWorker {
         userId: campaign.userId,
       });
 
-      this.conn.sqlite.transaction(() => {
-        this.conn.db
-          .insert(invitationEvents)
-          .values({
-            id: generateId('ievt'),
-            campaignId: campaign.id,
-            targetIdentifier: targetId,
-            inviteLink: linkResult.invite_link,
-            status: 'link_created',
-            processedAt: Date.now(),
-            createdAt: Date.now(),
-          })
-          .run();
+      await this.conn.db.transaction(async (tx) => {
+        await tx.insert(invitationEvents).values({
+          id: generateId('ievt'),
+          campaignId: campaign.id,
+          targetIdentifier: targetId,
+          inviteLink: linkResult.invite_link,
+          status: 'link_created',
+          processedAt: Date.now(),
+          createdAt: Date.now(),
+        });
 
         const newProcessed = campaign.processedCount + 1;
         const reachedLimit = newProcessed >= campaign.maxSize;
 
-        this.conn.db
+        await tx
           .update(invitationCampaigns)
           .set({
             processedCount: newProcessed,
@@ -241,9 +238,8 @@ export class CampaignWorker {
             lastError: null,
             updatedAt: Date.now(),
           })
-          .where(eq(invitationCampaigns.id, campaign.id))
-          .run();
-      })();
+          .where(eq(invitationCampaigns.id, campaign.id));
+      });
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Telegram invite link error';
@@ -251,38 +247,36 @@ export class CampaignWorker {
         err instanceof TelegramServiceError ? err.retryAfterSeconds : undefined;
 
       if (retryAfterSec && retryAfterSec > 0) {
-        this.conn.db
+        await this.conn.db
           .update(invitationCampaigns)
           .set({
             lastError: `Telegram rate limit: waiting ${retryAfterSec}s`,
             nextProcessAt: Date.now() + retryAfterSec * 1000,
             updatedAt: Date.now(),
           })
-          .where(eq(invitationCampaigns.id, campaign.id))
-          .run();
+          .where(eq(invitationCampaigns.id, campaign.id));
         return false;
       }
 
-      this.conn.sqlite.transaction(() => {
-        this.conn.db
-          .insert(invitationEvents)
-          .values({
-            id: generateId('ievt'),
-            campaignId: campaign.id,
-            targetIdentifier: targetId,
-            inviteLink: null,
-            status: 'failed',
-            errorMessage: message,
-            processedAt: Date.now(),
-            createdAt: Date.now(),
-          })
-          .run();
+      await this.conn.db.transaction(async (tx) => {
+        await tx.insert(invitationEvents).values({
+          id: generateId('ievt'),
+          campaignId: campaign.id,
+          targetIdentifier: targetId,
+          inviteLink: null,
+          status: 'failed',
+          errorMessage: message,
+          processedAt: Date.now(),
+          createdAt: Date.now(),
+        });
 
         const newProcessed = campaign.processedCount + 1;
-        const shouldPause = err instanceof TelegramServiceError && (err.statusCode === 401 || err.statusCode === 403 || err.statusCode === 503);
+        const shouldPause =
+          err instanceof TelegramServiceError &&
+          (err.statusCode === 401 || err.statusCode === 403 || err.statusCode === 503);
         const reachedLimit = newProcessed >= campaign.maxSize;
 
-        this.conn.db
+        await tx
           .update(invitationCampaigns)
           .set({
             processedCount: newProcessed,
@@ -293,9 +287,8 @@ export class CampaignWorker {
             lastError: message,
             updatedAt: Date.now(),
           })
-          .where(eq(invitationCampaigns.id, campaign.id))
-          .run();
-      })();
+          .where(eq(invitationCampaigns.id, campaign.id));
+      });
       return false;
     }
   }

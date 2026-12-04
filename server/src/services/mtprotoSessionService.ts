@@ -1,6 +1,10 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { loadConfig } from '../config/env.ts';
-import { generateId, type DatabaseConnection } from '../database/index.ts';
+import {
+  generateId,
+  getAffectedRows,
+  type DatabaseConnection,
+} from '../database/index.ts';
 import {
   telegramAccounts,
   telegramMtprotoChallenges,
@@ -65,24 +69,23 @@ function toSafeAccount(
   };
 }
 
-export function listUserTelegramAccounts(
+export async function listUserTelegramAccounts(
   conn: DatabaseConnection,
   userId: string,
-): SafeTelegramAccountSummary[] {
-  const rows = conn.db
+): Promise<SafeTelegramAccountSummary[]> {
+  const rows = await conn.db
     .select()
     .from(telegramAccounts)
     .where(eq(telegramAccounts.userId, userId))
-    .orderBy(desc(telegramAccounts.updatedAt))
-    .all();
+    .orderBy(desc(telegramAccounts.updatedAt));
 
   return rows.map(toSafeAccount);
 }
 
-export function listAdminTelegramAccounts(
+export async function listAdminTelegramAccounts(
   conn: DatabaseConnection,
-): AdminTelegramAccountRow[] {
-  const rows = conn.db
+): Promise<AdminTelegramAccountRow[]> {
+  const rows = await conn.db
     .select({
       account: telegramAccounts,
       userEmail: users.email,
@@ -90,8 +93,7 @@ export function listAdminTelegramAccounts(
     })
     .from(telegramAccounts)
     .innerJoin(users, eq(telegramAccounts.userId, users.id))
-    .orderBy(desc(telegramAccounts.updatedAt))
-    .all();
+    .orderBy(desc(telegramAccounts.updatedAt));
 
   return rows.map((r) => ({
     ...toSafeAccount(r.account),
@@ -100,7 +102,7 @@ export function listAdminTelegramAccounts(
   }));
 }
 
-export function saveEncryptedTelegramAccount(
+export async function saveEncryptedTelegramAccount(
   conn: DatabaseConnection,
   params: {
     userId: string;
@@ -111,7 +113,7 @@ export function saveEncryptedTelegramAccount(
     encryptionKey?: string;
     ipAddress?: string;
   },
-): SafeTelegramAccountSummary {
+): Promise<SafeTelegramAccountSummary> {
   if (!params.rawSessionString.trim()) {
     throw new MtprotoSessionError('Cannot persist an empty Telegram session.', 400);
   }
@@ -120,8 +122,7 @@ export function saveEncryptedTelegramAccount(
   const encryptedSession = encryptSecret(params.rawSessionString, key);
   const now = Date.now();
 
-  // Revoke any previous active sessions for the same Telegram account or user to prevent stale duplicates
-  conn.db
+  await conn.db
     .update(telegramAccounts)
     .set({
       accountStatus: 'revoked',
@@ -135,29 +136,25 @@ export function saveEncryptedTelegramAccount(
         eq(telegramAccounts.userId, params.userId),
         eq(telegramAccounts.accountStatus, 'active'),
       ),
-    )
-    .run();
+    );
 
   const id = generateId('tga');
-  conn.db
-    .insert(telegramAccounts)
-    .values({
-      id,
-      userId: params.userId,
-      encryptedSession,
-      accountStatus: 'active',
-      telegramUserId: params.telegramUserId ?? null,
-      telegramUsername: params.telegramUsername ?? null,
-      telegramFirstName: params.telegramFirstName ?? null,
-      lastConnectedAt: now,
-      revokedAt: null,
-      revokedReason: null,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .run();
+  await conn.db.insert(telegramAccounts).values({
+    id,
+    userId: params.userId,
+    encryptedSession,
+    accountStatus: 'active',
+    telegramUserId: params.telegramUserId ?? null,
+    telegramUsername: params.telegramUsername ?? null,
+    telegramFirstName: params.telegramFirstName ?? null,
+    lastConnectedAt: now,
+    revokedAt: null,
+    revokedReason: null,
+    createdAt: now,
+    updatedAt: now,
+  });
 
-  logAudit(conn, {
+  await logAudit(conn, {
     actorUserId: params.userId,
     action: 'mtproto_account_linked',
     resourceType: 'telegram_account',
@@ -169,30 +166,29 @@ export function saveEncryptedTelegramAccount(
     },
   });
 
-  const saved = conn.db
+  const [saved] = await conn.db
     .select()
     .from(telegramAccounts)
     .where(eq(telegramAccounts.id, id))
-    .get();
+    .limit(1);
   if (!saved) {
     throw new MtprotoSessionError('Failed to persist Telegram account record.', 500);
   }
   return toSafeAccount(saved);
 }
 
-export function getAuthorizedDecryptedSession(
+export async function getAuthorizedDecryptedSession(
   conn: DatabaseConnection,
   params: {
     accountId: string;
     userId: string;
     encryptionKey?: string;
   },
-): {
+): Promise<{
   account: SafeTelegramAccountSummary;
   sessionString: string;
-} {
-  // Enforce strict userId ownership check at query level to block cross-user access
-  const row = conn.db
+}> {
+  const [row] = await conn.db
     .select()
     .from(telegramAccounts)
     .where(
@@ -201,7 +197,7 @@ export function getAuthorizedDecryptedSession(
         eq(telegramAccounts.userId, params.userId),
       ),
     )
-    .get();
+    .limit(1);
 
   if (!row) {
     throw new MtprotoSessionError(
@@ -253,7 +249,7 @@ export function getAuthorizedDecryptedSession(
   };
 }
 
-export function updateAccountLastConnected(
+export async function updateAccountLastConnected(
   conn: DatabaseConnection,
   accountId: string,
   userId: string,
@@ -262,9 +258,9 @@ export function updateAccountLastConnected(
     telegramUsername?: string | null;
     telegramFirstName?: string | null;
   },
-): SafeTelegramAccountSummary | null {
+): Promise<SafeTelegramAccountSummary | null> {
   const now = Date.now();
-  const res = conn.db
+  const res = await conn.db
     .update(telegramAccounts)
     .set({
       lastConnectedAt: now,
@@ -284,19 +280,18 @@ export function updateAccountLastConnected(
         eq(telegramAccounts.id, accountId),
         eq(telegramAccounts.userId, userId),
       ),
-    )
-    .run();
+    );
 
-  if (res.changes === 0) return null;
-  const updated = conn.db
+  if (getAffectedRows(res) === 0) return null;
+  const [updated] = await conn.db
     .select()
     .from(telegramAccounts)
     .where(eq(telegramAccounts.id, accountId))
-    .get();
+    .limit(1);
   return updated ? toSafeAccount(updated) : null;
 }
 
-export function revokeTelegramAccountSession(
+export async function revokeTelegramAccountSession(
   conn: DatabaseConnection,
   params: {
     accountId: string;
@@ -306,7 +301,7 @@ export function revokeTelegramAccountSession(
     status?: 'revoked' | 'expired';
     ipAddress?: string;
   },
-): boolean {
+): Promise<boolean> {
   const now = Date.now();
   const targetStatus = params.status ?? 'revoked';
   const condition = params.userId
@@ -316,18 +311,17 @@ export function revokeTelegramAccountSession(
       )
     : eq(telegramAccounts.id, params.accountId);
 
-  const existing = conn.db
+  const [existing] = await conn.db
     .select({ id: telegramAccounts.id, userId: telegramAccounts.userId })
     .from(telegramAccounts)
     .where(condition)
-    .get();
+    .limit(1);
 
   if (!existing) {
     return false;
   }
 
-  // Scrub encrypted session material upon revocation
-  conn.db
+  await conn.db
     .update(telegramAccounts)
     .set({
       accountStatus: targetStatus,
@@ -336,10 +330,9 @@ export function revokeTelegramAccountSession(
       revokedReason: params.reason,
       updatedAt: now,
     })
-    .where(eq(telegramAccounts.id, existing.id))
-    .run();
+    .where(eq(telegramAccounts.id, existing.id));
 
-  logAudit(conn, {
+  await logAudit(conn, {
     actorUserId: params.actorUserId,
     action: `mtproto_session_${targetStatus}`,
     resourceType: 'telegram_account',
@@ -351,7 +344,7 @@ export function revokeTelegramAccountSession(
     },
   });
 
-  logSecurityEvent(conn, {
+  await logSecurityEvent(conn, {
     eventType: `mtproto_session_${targetStatus}`,
     severity: targetStatus === 'revoked' ? 'warning' : 'info',
     ipAddress: params.ipAddress,
@@ -362,15 +355,15 @@ export function revokeTelegramAccountSession(
   return true;
 }
 
-export function deleteAndScrubTelegramAccount(
+export async function deleteAndScrubTelegramAccount(
   conn: DatabaseConnection,
   params: {
     accountId: string;
     userId: string;
     ipAddress?: string;
   },
-): boolean {
-  const existing = conn.db
+): Promise<boolean> {
+  const [existing] = await conn.db
     .select({ id: telegramAccounts.id, userId: telegramAccounts.userId })
     .from(telegramAccounts)
     .where(
@@ -379,34 +372,30 @@ export function deleteAndScrubTelegramAccount(
         eq(telegramAccounts.userId, params.userId),
       ),
     )
-    .get();
+    .limit(1);
 
   if (!existing) {
     return false;
   }
 
-  // Overwrite session bytes before deleting row, and clear any lingering auth challenges
-  conn.db
+  await conn.db
     .update(telegramAccounts)
     .set({
       encryptedSession: '',
       accountStatus: 'disconnected',
       updatedAt: Date.now(),
     })
-    .where(eq(telegramAccounts.id, existing.id))
-    .run();
+    .where(eq(telegramAccounts.id, existing.id));
 
-  conn.db
+  await conn.db
     .delete(telegramAccounts)
-    .where(eq(telegramAccounts.id, existing.id))
-    .run();
+    .where(eq(telegramAccounts.id, existing.id));
 
-  conn.db
+  await conn.db
     .delete(telegramMtprotoChallenges)
-    .where(eq(telegramMtprotoChallenges.userId, params.userId))
-    .run();
+    .where(eq(telegramMtprotoChallenges.userId, params.userId));
 
-  logAudit(conn, {
+  await logAudit(conn, {
     actorUserId: params.userId,
     action: 'mtproto_account_disconnected',
     resourceType: 'telegram_account',
@@ -417,7 +406,7 @@ export function deleteAndScrubTelegramAccount(
   return true;
 }
 
-export function createMtprotoAuthChallenge(
+export async function createMtprotoAuthChallenge(
   conn: DatabaseConnection,
   params: {
     userId: string;
@@ -428,17 +417,15 @@ export function createMtprotoAuthChallenge(
     ttlMs?: number;
     encryptionKey?: string;
   },
-): { challengeId: string; expiresAt: number } {
+): Promise<{ challengeId: string; expiresAt: number }> {
   const key = getEncryptionKey(params.encryptionKey);
   const now = Date.now();
   const expiresAt = now + (params.ttlMs ?? 5 * 60 * 1000);
   const challengeId = generateId('mtc');
 
-  // Purge any previous challenges belonging to this user
-  conn.db
+  await conn.db
     .delete(telegramMtprotoChallenges)
-    .where(eq(telegramMtprotoChallenges.userId, params.userId))
-    .run();
+    .where(eq(telegramMtprotoChallenges.userId, params.userId));
 
   const encryptedTempSession = encryptSecret(params.tempSessionString, key);
   const encryptedPhoneHashPayload = encryptSecret(
@@ -449,37 +436,34 @@ export function createMtprotoAuthChallenge(
     key,
   );
 
-  conn.db
-    .insert(telegramMtprotoChallenges)
-    .values({
-      id: challengeId,
-      userId: params.userId,
-      encryptedTempSession,
-      encryptedPhoneHashPayload,
-      isCodeViaApp: params.isCodeViaApp,
-      expiresAt,
-      consumedAt: null,
-      createdAt: now,
-    })
-    .run();
+  await conn.db.insert(telegramMtprotoChallenges).values({
+    id: challengeId,
+    userId: params.userId,
+    encryptedTempSession,
+    encryptedPhoneHashPayload,
+    isCodeViaApp: params.isCodeViaApp,
+    expiresAt,
+    consumedAt: null,
+    createdAt: now,
+  });
 
   return { challengeId, expiresAt };
 }
 
-export function consumeMtprotoAuthChallenge(
+export async function consumeMtprotoAuthChallenge(
   conn: DatabaseConnection,
   params: {
     challengeId: string;
     userId: string;
     encryptionKey?: string;
   },
-): {
+): Promise<{
   tempSessionString: string;
   phoneNumber: string;
   phoneCodeHash: string;
-} {
+}> {
   const now = Date.now();
-  const row = conn.db
+  const [row] = await conn.db
     .select()
     .from(telegramMtprotoChallenges)
     .where(
@@ -489,7 +473,7 @@ export function consumeMtprotoAuthChallenge(
         isNull(telegramMtprotoChallenges.consumedAt),
       ),
     )
-    .get();
+    .limit(1);
 
   if (!row) {
     throw new MtprotoSessionError(
@@ -499,18 +483,16 @@ export function consumeMtprotoAuthChallenge(
   }
 
   if (row.expiresAt <= now) {
-    conn.db
+    await conn.db
       .delete(telegramMtprotoChallenges)
-      .where(eq(telegramMtprotoChallenges.id, row.id))
-      .run();
+      .where(eq(telegramMtprotoChallenges.id, row.id));
     throw new MtprotoSessionError(
       'Verification challenge expired. Start authorization again.',
       410,
     );
   }
 
-  // Mark consumed atomically so challenge cannot be replayed
-  const mark = conn.db
+  const mark = await conn.db
     .update(telegramMtprotoChallenges)
     .set({ consumedAt: now })
     .where(
@@ -518,10 +500,9 @@ export function consumeMtprotoAuthChallenge(
         eq(telegramMtprotoChallenges.id, row.id),
         isNull(telegramMtprotoChallenges.consumedAt),
       ),
-    )
-    .run();
+    );
 
-  if (mark.changes === 0) {
+  if (getAffectedRows(mark) === 0) {
     throw new MtprotoSessionError('Verification challenge already consumed.', 409);
   }
 
@@ -535,11 +516,9 @@ export function consumeMtprotoAuthChallenge(
     phoneCodeHash: string;
   };
 
-  // Delete challenge record immediately after extracting into memory
-  conn.db
+  await conn.db
     .delete(telegramMtprotoChallenges)
-    .where(eq(telegramMtprotoChallenges.id, row.id))
-    .run();
+    .where(eq(telegramMtprotoChallenges.id, row.id));
 
   return {
     tempSessionString,

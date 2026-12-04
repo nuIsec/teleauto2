@@ -6,7 +6,11 @@ import multer from 'multer';
 import { desc, eq, like, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getIntegrationStatus, loadConfig } from '../config/env.ts';
-import { generateId, getDatabase } from '../database/index.ts';
+import {
+  generateId,
+  getAffectedRows,
+  getDatabase,
+} from '../database/index.ts';
 import {
   auditLogs,
   blockedIps,
@@ -153,75 +157,65 @@ export function createAdminRouter(): Router {
   const router = Router();
   router.use(requireAdmin);
 
-  router.get('/overview', (_req, res) => {
-    const conn = getDatabase();
+  router.get('/overview', async (_req, res) => {
+    const conn = await getDatabase();
     const now = Date.now();
 
-    const totalUsers = Number(
-      conn.db.select({ count: sql<number>`count(*)` }).from(users).get()?.count ?? 0,
-    );
-    const activeUsers = Number(
-      conn.db
-        .select({ count: sql<number>`count(*)` })
-        .from(users)
-        .where(eq(users.status, 'active'))
-        .get()?.count ?? 0,
-    );
-    const suspendedUsers = Number(
-      conn.db
-        .select({ count: sql<number>`count(*)` })
-        .from(users)
-        .where(eq(users.status, 'suspended'))
-        .get()?.count ?? 0,
-    );
+    const [totalUsersRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(users);
+    const totalUsers = Number(totalUsersRow?.count ?? 0);
 
-    const totalSubscriptions = Number(
-      conn.db
-        .select({ count: sql<number>`count(*)` })
-        .from(subscriptions)
-        .get()?.count ?? 0,
-    );
-    const activeSubscriptions = Number(
-      conn.db
-        .select({ count: sql<number>`count(*)` })
-        .from(subscriptions)
-        .where(
-          sql`${subscriptions.status} = 'active' AND ${subscriptions.expiresAt} > ${now}`,
-        )
-        .get()?.count ?? 0,
-    );
-    const expiredSubscriptions = Number(
-      conn.db
-        .select({ count: sql<number>`count(*)` })
-        .from(subscriptions)
-        .where(
-          sql`${subscriptions.status} = 'expired' OR ${subscriptions.expiresAt} <= ${now}`,
-        )
-        .get()?.count ?? 0,
-    );
+    const [activeUsersRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(users)
+      .where(eq(users.status, 'active'));
+    const activeUsers = Number(activeUsersRow?.count ?? 0);
 
-    const totalCampaigns = Number(
-      conn.db
-        .select({ count: sql<number>`count(*)` })
-        .from(invitationCampaigns)
-        .get()?.count ?? 0,
-    );
+    const [suspendedUsersRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(users)
+      .where(eq(users.status, 'suspended'));
+    const suspendedUsers = Number(suspendedUsersRow?.count ?? 0);
 
-    const revenueRow = conn.db
+    const [totalSubscriptionsRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(subscriptions);
+    const totalSubscriptions = Number(totalSubscriptionsRow?.count ?? 0);
+
+    const [activeSubscriptionsRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(subscriptions)
+      .where(
+        sql`${subscriptions.status} = 'active' AND ${subscriptions.expiresAt} > ${now}`,
+      );
+    const activeSubscriptions = Number(activeSubscriptionsRow?.count ?? 0);
+
+    const [expiredSubscriptionsRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(subscriptions)
+      .where(
+        sql`${subscriptions.status} = 'expired' OR ${subscriptions.expiresAt} <= ${now}`,
+      );
+    const expiredSubscriptions = Number(expiredSubscriptionsRow?.count ?? 0);
+
+    const [totalCampaignsRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(invitationCampaigns);
+    const totalCampaigns = Number(totalCampaignsRow?.count ?? 0);
+
+    const [revenueRow] = await conn.db
       .select({ total: sql<number>`coalesce(sum(${payments.amountCents}), 0)` })
       .from(payments)
-      .where(eq(payments.status, 'succeeded'))
-      .get();
+      .where(eq(payments.status, 'succeeded'));
 
-    const blockedIpsCount = Number(
-      conn.db
-        .select({ count: sql<number>`count(*)` })
-        .from(blockedIps)
-        .where(eq(blockedIps.isActive, true))
-        .get()?.count ?? 0,
-    );
+    const [blockedIpsRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(blockedIps)
+      .where(eq(blockedIps.isActive, true));
+    const blockedIpsCount = Number(blockedIpsRow?.count ?? 0);
 
-    const recentRegistrations = conn.db
+    const recentRegistrations = await conn.db
       .select({
         id: users.id,
         email: users.email,
@@ -232,15 +226,13 @@ export function createAdminRouter(): Router {
       })
       .from(users)
       .orderBy(desc(users.createdAt))
-      .limit(8)
-      .all();
+      .limit(8);
 
-    const recentSecurityEvents = conn.db
+    const recentSecurityEvents = await conn.db
       .select()
       .from(securityEvents)
       .orderBy(desc(securityEvents.createdAt))
-      .limit(10)
-      .all();
+      .limit(10);
 
     res.json({
       metrics: {
@@ -259,8 +251,8 @@ export function createAdminRouter(): Router {
     });
   });
 
-  router.get('/users', (req, res) => {
-    const conn = getDatabase();
+  router.get('/users', async (req, res) => {
+    const conn = await getDatabase();
     const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize || 20)));
@@ -271,34 +263,33 @@ export function createAdminRouter(): Router {
       : undefined;
 
     const rows = whereClause
-      ? conn.db
+      ? await conn.db
           .select()
           .from(users)
           .where(whereClause)
           .orderBy(desc(users.createdAt))
           .limit(pageSize)
           .offset(offset)
-          .all()
-      : conn.db
+      : await conn.db
           .select()
           .from(users)
           .orderBy(desc(users.createdAt))
           .limit(pageSize)
-          .offset(offset)
-          .all();
+          .offset(offset);
 
-    const enriched = rows.map((u) => ({
-      ...u,
-      subscription: getUserSubscriptionSummary(conn, u.id),
-    }));
+    const enriched = await Promise.all(
+      rows.map(async (u) => ({
+        ...u,
+        subscription: await getUserSubscriptionSummary(conn, u.id),
+      })),
+    );
 
-    const countRow = whereClause
-      ? conn.db
+    const [countRow] = whereClause
+      ? await conn.db
           .select({ count: sql<number>`count(*)` })
           .from(users)
           .where(whereClause)
-          .get()
-      : conn.db.select({ count: sql<number>`count(*)` }).from(users).get();
+      : await conn.db.select({ count: sql<number>`count(*)` }).from(users);
 
     res.json({
       users: enriched,
@@ -310,32 +301,31 @@ export function createAdminRouter(): Router {
     });
   });
 
-  router.get('/users/:id', (req, res) => {
-    const conn = getDatabase();
-    const user = conn.db
+  router.get('/users/:id', async (req, res) => {
+    const conn = await getDatabase();
+    const [user] = await conn.db
       .select()
       .from(users)
       .where(eq(users.id, paramStr(req.params.id)))
-      .get();
+      .limit(1);
 
     if (!user) {
       res.status(404).json({ error: 'User not found.' });
       return;
     }
 
-    const subscription = getUserSubscriptionSummary(conn, user.id);
-    const activity = conn.db
+    const subscription = await getUserSubscriptionSummary(conn, user.id);
+    const activity = await conn.db
       .select()
       .from(auditLogs)
       .where(eq(auditLogs.actorUserId, user.id))
       .orderBy(desc(auditLogs.createdAt))
-      .limit(20)
-      .all();
+      .limit(20);
 
     res.json({ user, subscription, activity });
   });
 
-  router.patch('/users/:id/status', (req: RequestWithAuth, res) => {
+  router.patch('/users/:id/status', async (req: RequestWithAuth, res) => {
     const status = req.body?.status;
     if (status !== 'active' && status !== 'suspended') {
       res.status(400).json({ error: 'Status must be active or suspended.' });
@@ -347,25 +337,24 @@ export function createAdminRouter(): Router {
       return;
     }
 
-    const conn = getDatabase();
-    const target = conn.db
+    const conn = await getDatabase();
+    const [target] = await conn.db
       .select()
       .from(users)
       .where(eq(users.id, targetId))
-      .get();
+      .limit(1);
 
     if (!target) {
       res.status(404).json({ error: 'User not found.' });
       return;
     }
 
-    conn.db
+    await conn.db
       .update(users)
       .set({ status, updatedAt: Date.now() })
-      .where(eq(users.id, target.id))
-      .run();
+      .where(eq(users.id, target.id));
 
-    logAudit(conn, {
+    await logAudit(conn, {
       actorUserId: req.authUser!.id,
       action: status === 'suspended' ? 'suspend_user' : 'reactivate_user',
       resourceType: 'user',
@@ -383,36 +372,35 @@ export function createAdminRouter(): Router {
       return;
     }
 
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const cfg = loadConfig();
-    const user = conn.db
+    const [user] = await conn.db
       .select()
       .from(users)
       .where(eq(users.id, paramStr(req.params.id)))
-      .get();
+      .limit(1);
     if (!user) {
       res.status(404).json({ error: 'User not found.' });
       return;
     }
 
-    const plan = conn.db
+    const [plan] = await conn.db
       .select()
       .from(subscriptionPlans)
       .where(eq(subscriptionPlans.id, parsed.data.planId))
-      .get();
+      .limit(1);
     if (!plan) {
       res.status(404).json({ error: 'Subscription plan not found.' });
       return;
     }
 
     const now = Date.now();
-    const existingSub = conn.db
+    const [existingSub] = await conn.db
       .select()
       .from(subscriptions)
       .where(eq(subscriptions.userId, user.id))
       .orderBy(desc(subscriptions.createdAt))
-      .limit(1)
-      .get();
+      .limit(1);
 
     let nextExpiresAt = now + 30 * 24 * 60 * 60 * 1000;
     if (parsed.data.expiresAt) {
@@ -430,7 +418,7 @@ export function createAdminRouter(): Router {
       : existingSub?.customLimitsJson ?? null;
 
     if (existingSub) {
-      conn.db
+      await conn.db
         .update(subscriptions)
         .set({
           planId: plan.id,
@@ -442,29 +430,25 @@ export function createAdminRouter(): Router {
           notes: parsed.data.notes ?? existingSub.notes,
           updatedAt: now,
         })
-        .where(eq(subscriptions.id, existingSub.id))
-        .run();
+        .where(eq(subscriptions.id, existingSub.id));
     } else {
-      conn.db
-        .insert(subscriptions)
-        .values({
-          id: generateId('sub'),
-          userId: user.id,
-          planId: plan.id,
-          status: parsed.data.status,
-          paymentStatus: parsed.data.paymentStatus,
-          startDate: now,
-          expiresAt: nextExpiresAt,
-          customLimitsJson,
-          assignedByAdminId: req.authUser!.id,
-          notes: parsed.data.notes ?? null,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
+      await conn.db.insert(subscriptions).values({
+        id: generateId('sub'),
+        userId: user.id,
+        planId: plan.id,
+        status: parsed.data.status,
+        paymentStatus: parsed.data.paymentStatus,
+        startDate: now,
+        expiresAt: nextExpiresAt,
+        customLimitsJson,
+        assignedByAdminId: req.authUser!.id,
+        notes: parsed.data.notes ?? null,
+        createdAt: now,
+        updatedAt: now,
+      });
     }
 
-    logAudit(conn, {
+    await logAudit(conn, {
       actorUserId: req.authUser!.id,
       action: 'update_user_subscription',
       resourceType: 'subscription',
@@ -473,11 +457,11 @@ export function createAdminRouter(): Router {
       details: { planId: plan.id, status: parsed.data.status },
     });
 
-    const platform = conn.db
+    const [platform] = await conn.db
       .select()
       .from(platformSettings)
       .where(eq(platformSettings.id, 'default'))
-      .get();
+      .limit(1);
 
     const smtpOverride = platform?.smtpHost
       ? {
@@ -501,63 +485,61 @@ export function createAdminRouter(): Router {
       smtpOverride,
     );
 
-    const updated = getUserSubscriptionSummary(conn, user.id);
+    const updated = await getUserSubscriptionSummary(conn, user.id);
     res.json({ subscription: updated });
   });
 
-  router.get('/plans', (_req, res) => {
-    const conn = getDatabase();
-    const plans = conn.db
+function formatPlanRow(p: typeof subscriptionPlans.$inferSelect) {
+  let features: string[] = [];
+  try {
+    features = JSON.parse(p.featuresJson) as string[];
+  } catch {
+    features = [];
+  }
+  return { ...p, features };
+}
+
+  router.get('/plans', async (_req, res) => {
+    const conn = await getDatabase();
+    const planRows = await conn.db
       .select()
       .from(subscriptionPlans)
-      .orderBy(subscriptionPlans.sortOrder)
-      .all()
-      .map((p) => {
-        let features: string[] = [];
-        try {
-          features = JSON.parse(p.featuresJson) as string[];
-        } catch {
-          features = [];
-        }
-        return { ...p, features };
-      });
-    res.json({ plans });
+      .orderBy(subscriptionPlans.sortOrder);
+
+    res.json({ plans: planRows.map(formatPlanRow) });
   });
 
-  router.post('/plans', (req: RequestWithAuth, res) => {
+  router.post('/plans', async (req: RequestWithAuth, res) => {
     const parsed = planSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid subscription plan fields.' });
       return;
     }
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const now = Date.now();
     const id = generateId('plan');
     const data = parsed.data;
 
     try {
-      conn.db
-        .insert(subscriptionPlans)
-        .values({
-          id,
-          slug: data.slug,
-          name: data.name,
-          tagline: data.tagline,
-          priceMonthlyCents: data.priceMonthlyCents,
-          currency: data.currency.toUpperCase(),
-          maxImportedIdsPerMonth: data.maxImportedIdsPerMonth,
-          maxCampaignsPerMonth: data.maxCampaignsPerMonth,
-          maxCampaignSize: data.maxCampaignSize,
-          maxChannelLookupsPerDay: data.maxChannelLookupsPerDay,
-          featuresJson: JSON.stringify(data.features),
-          isActive: data.isActive,
-          sortOrder: data.sortOrder,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
+      await conn.db.insert(subscriptionPlans).values({
+        id,
+        slug: data.slug,
+        name: data.name,
+        tagline: data.tagline,
+        priceMonthlyCents: data.priceMonthlyCents,
+        currency: data.currency.toUpperCase(),
+        maxImportedIdsPerMonth: data.maxImportedIdsPerMonth,
+        maxCampaignsPerMonth: data.maxCampaignsPerMonth,
+        maxCampaignSize: data.maxCampaignSize,
+        maxChannelLookupsPerDay: data.maxChannelLookupsPerDay,
+        featuresJson: JSON.stringify(data.features),
+        isActive: data.isActive,
+        sortOrder: data.sortOrder,
+        createdAt: now,
+        updatedAt: now,
+      });
 
-      logAudit(conn, {
+      await logAudit(conn, {
         actorUserId: req.authUser!.id,
         action: 'create_plan',
         resourceType: 'subscription_plan',
@@ -565,30 +547,30 @@ export function createAdminRouter(): Router {
         ipAddress: getClientIp(req),
       });
 
-      const created = conn.db
+      const [created] = await conn.db
         .select()
         .from(subscriptionPlans)
         .where(eq(subscriptionPlans.id, id))
-        .get();
-      res.status(201).json({ plan: created });
+        .limit(1);
+      res.status(201).json({ plan: created ? formatPlanRow(created) : null });
     } catch {
       res.status(409).json({ error: 'Plan slug already exists.' });
     }
   });
 
-  router.patch('/plans/:id', (req: RequestWithAuth, res) => {
+  router.patch('/plans/:id', async (req: RequestWithAuth, res) => {
     const parsed = planSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid subscription plan update.' });
       return;
     }
 
-    const conn = getDatabase();
-    const existing = conn.db
+    const conn = await getDatabase();
+    const [existing] = await conn.db
       .select()
       .from(subscriptionPlans)
       .where(eq(subscriptionPlans.id, paramStr(req.params.id)))
-      .get();
+      .limit(1);
 
     if (!existing) {
       res.status(404).json({ error: 'Subscription plan not found.' });
@@ -596,7 +578,7 @@ export function createAdminRouter(): Router {
     }
 
     const d = parsed.data;
-    conn.db
+    await conn.db
       .update(subscriptionPlans)
       .set({
         slug: d.slug ?? existing.slug,
@@ -618,10 +600,9 @@ export function createAdminRouter(): Router {
         sortOrder: d.sortOrder ?? existing.sortOrder,
         updatedAt: Date.now(),
       })
-      .where(eq(subscriptionPlans.id, existing.id))
-      .run();
+      .where(eq(subscriptionPlans.id, existing.id));
 
-    logAudit(conn, {
+    await logAudit(conn, {
       actorUserId: req.authUser!.id,
       action: 'update_plan',
       resourceType: 'subscription_plan',
@@ -629,23 +610,22 @@ export function createAdminRouter(): Router {
       ipAddress: getClientIp(req),
     });
 
-    const updated = conn.db
+    const [updated] = await conn.db
       .select()
       .from(subscriptionPlans)
       .where(eq(subscriptionPlans.id, existing.id))
-      .get();
-    res.json({ plan: updated });
+      .limit(1);
+    res.json({ plan: updated ? formatPlanRow(updated) : null });
   });
 
-  router.delete('/plans/:id', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.delete('/plans/:id', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const planId = paramStr(req.params.id);
-    const inUse = conn.db
+    const [inUse] = await conn.db
       .select()
       .from(subscriptions)
       .where(eq(subscriptions.planId, planId))
-      .limit(1)
-      .get();
+      .limit(1);
 
     if (inUse) {
       res.status(409).json({
@@ -655,16 +635,15 @@ export function createAdminRouter(): Router {
       return;
     }
 
-    const deleted = conn.db
+    const deleted = await conn.db
       .delete(subscriptionPlans)
-      .where(eq(subscriptionPlans.id, planId))
-      .run();
-    if (deleted.changes === 0) {
+      .where(eq(subscriptionPlans.id, planId));
+    if (getAffectedRows(deleted) === 0) {
       res.status(404).json({ error: 'Plan not found.' });
       return;
     }
 
-    logAudit(conn, {
+    await logAudit(conn, {
       actorUserId: req.authUser!.id,
       action: 'delete_plan',
       resourceType: 'subscription_plan',
@@ -675,9 +654,9 @@ export function createAdminRouter(): Router {
     res.json({ ok: true });
   });
 
-  router.get('/campaigns', (_req, res) => {
-    const conn = getDatabase();
-    const rows = conn.db
+  router.get('/campaigns', async (_req, res) => {
+    const conn = await getDatabase();
+    const rows = await conn.db
       .select({
         campaign: invitationCampaigns,
         userEmail: users.email,
@@ -694,8 +673,7 @@ export function createAdminRouter(): Router {
       )
       .innerJoin(importedFiles, eq(invitationCampaigns.fileId, importedFiles.id))
       .orderBy(desc(invitationCampaigns.createdAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
     res.json({
       campaigns: rows.map((r) => ({
@@ -709,35 +687,31 @@ export function createAdminRouter(): Router {
     });
   });
 
-  router.get('/security', (_req, res) => {
-    const conn = getDatabase();
-    const blocked = conn.db
+  router.get('/security', async (_req, res) => {
+    const conn = await getDatabase();
+    const blocked = await conn.db
       .select()
       .from(blockedIps)
       .orderBy(desc(blockedIps.blockedAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
-    const attempts = conn.db
+    const attempts = await conn.db
       .select()
       .from(loginAttempts)
       .orderBy(desc(loginAttempts.createdAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
-    const events = conn.db
+    const events = await conn.db
       .select()
       .from(securityEvents)
       .orderBy(desc(securityEvents.createdAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
-    const audits = conn.db
+    const audits = await conn.db
       .select()
       .from(auditLogs)
       .orderBy(desc(auditLogs.createdAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
     res.json({
       blockedIps: blocked,
@@ -747,9 +721,9 @@ export function createAdminRouter(): Router {
     });
   });
 
-  router.post('/security/unblock/:id', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
-    const ok = unblockIpAddress(
+  router.post('/security/unblock/:id', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
+    const ok = await unblockIpAddress(
       conn,
       paramStr(req.params.id),
       req.authUser!.id,
@@ -762,15 +736,15 @@ export function createAdminRouter(): Router {
     res.json({ ok: true });
   });
 
-  router.get('/settings', (_req, res) => {
-    const conn = getDatabase();
+  router.get('/settings', async (_req, res) => {
+    const conn = await getDatabase();
     const cfg = loadConfig();
     const integrations = getIntegrationStatus(cfg);
-    const settings = conn.db
+    const [settings] = await conn.db
       .select()
       .from(platformSettings)
       .where(eq(platformSettings.id, 'default'))
-      .get();
+      .limit(1);
 
     res.json({
       settings: {
@@ -797,23 +771,23 @@ export function createAdminRouter(): Router {
     });
   });
 
-  router.patch('/settings', (req: RequestWithAuth, res) => {
+  router.patch('/settings', async (req: RequestWithAuth, res) => {
     const parsed = platformSettingsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid platform settings payload.' });
       return;
     }
 
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const cfg = loadConfig();
-    const existing = conn.db
+    const [existing] = await conn.db
       .select()
       .from(platformSettings)
       .where(eq(platformSettings.id, 'default'))
-      .get();
+      .limit(1);
 
     const d = parsed.data;
-    conn.db
+    await conn.db
       .update(platformSettings)
       .set({
         platformName: d.platformName,
@@ -838,10 +812,9 @@ export function createAdminRouter(): Router {
         smtpFrom: d.smtpFrom ?? existing?.smtpFrom,
         updatedAt: Date.now(),
       })
-      .where(eq(platformSettings.id, 'default'))
-      .run();
+      .where(eq(platformSettings.id, 'default'));
 
-    logAudit(conn, {
+    await logAudit(conn, {
       actorUserId: req.authUser!.id,
       action: 'update_platform_settings',
       resourceType: 'platform_settings',
@@ -855,7 +828,7 @@ export function createAdminRouter(): Router {
   router.post(
     '/settings/logo',
     logoUpload.single('logo'),
-    (req: RequestWithAuth, res) => {
+    async (req: RequestWithAuth, res) => {
       if (!req.file || !req.file.buffer) {
         res.status(400).json({ error: 'Select a PNG, JPG, WebP, or GIF image file.' });
         return;
@@ -873,17 +846,16 @@ export function createAdminRouter(): Router {
       fs.writeFileSync(path.join(uploadDir, filename), req.file.buffer);
 
       const logoUrl = `/uploads/${filename}`;
-      const conn = getDatabase();
-      conn.db
+      const conn = await getDatabase();
+      await conn.db
         .update(platformSettings)
         .set({
           logoUrl,
           updatedAt: Date.now(),
         })
-        .where(eq(platformSettings.id, 'default'))
-        .run();
+        .where(eq(platformSettings.id, 'default'));
 
-      logAudit(conn, {
+      await logAudit(conn, {
         actorUserId: req.authUser!.id,
         action: 'upload_platform_logo',
         resourceType: 'platform_settings',
@@ -896,7 +868,7 @@ export function createAdminRouter(): Router {
   );
 
   router.post('/telegram/test', async (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const client = new TelegramBotClient(conn);
     try {
       const bot = await client.getMe(req.authUser!.id);
@@ -910,14 +882,14 @@ export function createAdminRouter(): Router {
     }
   });
 
-  router.get('/mtproto/accounts', (_req, res) => {
-    const conn = getDatabase();
-    const accounts = listAdminTelegramAccounts(conn);
+  router.get('/mtproto/accounts', async (_req, res) => {
+    const conn = await getDatabase();
+    const accounts = await listAdminTelegramAccounts(conn);
     res.json({ accounts });
   });
 
   router.post('/mtproto/accounts/:id/revoke', async (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const manager = getMtprotoManager(conn);
     const revoked = await manager.revokeAccount({
       accountId: paramStr(req.params.id),
@@ -932,9 +904,9 @@ export function createAdminRouter(): Router {
     res.json({ ok: true });
   });
 
-  router.get('/support', (_req, res) => {
-    const conn = getDatabase();
-    const rows = conn.db
+  router.get('/support', async (_req, res) => {
+    const conn = await getDatabase();
+    const rows = await conn.db
       .select({
         ticket: supportTickets,
         userEmail: users.email,
@@ -943,8 +915,7 @@ export function createAdminRouter(): Router {
       .from(supportTickets)
       .innerJoin(users, eq(supportTickets.userId, users.id))
       .orderBy(desc(supportTickets.createdAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
     res.json({
       tickets: rows.map((r) => ({
@@ -955,36 +926,35 @@ export function createAdminRouter(): Router {
     });
   });
 
-  router.patch('/support/:id', (req: RequestWithAuth, res) => {
+  router.patch('/support/:id', async (req: RequestWithAuth, res) => {
     const parsed = supportReplySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid ticket response payload.' });
       return;
     }
 
-    const conn = getDatabase();
-    const existing = conn.db
+    const conn = await getDatabase();
+    const [existing] = await conn.db
       .select()
       .from(supportTickets)
       .where(eq(supportTickets.id, paramStr(req.params.id)))
-      .get();
+      .limit(1);
 
     if (!existing) {
       res.status(404).json({ error: 'Ticket not found.' });
       return;
     }
 
-    conn.db
+    await conn.db
       .update(supportTickets)
       .set({
         status: parsed.data.status,
         adminReply: parsed.data.adminReply,
         updatedAt: Date.now(),
       })
-      .where(eq(supportTickets.id, existing.id))
-      .run();
+      .where(eq(supportTickets.id, existing.id));
 
-    logAudit(conn, {
+    await logAudit(conn, {
       actorUserId: req.authUser!.id,
       action: 'reply_support_ticket',
       resourceType: 'support_ticket',

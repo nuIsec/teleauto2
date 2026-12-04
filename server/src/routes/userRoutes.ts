@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { and, asc, desc, eq, gte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { generateId, getDatabase } from '../database/index.ts';
+import { generateId, getDatabase, type AppDb } from '../database/index.ts';
 import {
   auditLogs,
   importedFiles,
@@ -99,14 +99,14 @@ export function createUserRouter(): Router {
   const router = Router();
   router.use(requireAuth);
 
-  router.get('/dash/overview', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/dash/overview', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
 
-    const subscription = getUserSubscriptionSummary(conn, userId);
-    const usage = getUserUsageMetrics(conn, userId);
+    const subscription = await getUserSubscriptionSummary(conn, userId);
+    const usage = await getUserUsageMetrics(conn, userId);
 
-    const totalImportedRow = conn.db
+    const [totalImportedRow] = await conn.db
       .select({ count: sql<number>`count(*)` })
       .from(importRecords)
       .where(
@@ -115,10 +115,9 @@ export function createUserRouter(): Router {
           eq(importRecords.isValid, true),
           eq(importRecords.isDuplicate, false),
         ),
-      )
-      .get();
+      );
 
-    const completedCampaignsRow = conn.db
+    const [completedCampaignsRow] = await conn.db
       .select({ count: sql<number>`count(*)` })
       .from(invitationCampaigns)
       .where(
@@ -126,10 +125,9 @@ export function createUserRouter(): Router {
           eq(invitationCampaigns.userId, userId),
           eq(invitationCampaigns.status, 'completed'),
         ),
-      )
-      .get();
+      );
 
-    const pendingJoinRequestsRow = conn.db
+    const [pendingJoinRequestsRow] = await conn.db
       .select({ count: sql<number>`count(*)` })
       .from(joinRequests)
       .innerJoin(
@@ -141,16 +139,14 @@ export function createUserRouter(): Router {
           eq(telegramCommunities.userId, userId),
           eq(joinRequests.status, 'pending'),
         ),
-      )
-      .get();
+      );
 
-    const recentActivity = conn.db
+    const recentActivity = await conn.db
       .select()
       .from(auditLogs)
       .where(eq(auditLogs.actorUserId, userId))
       .orderBy(desc(auditLogs.createdAt))
-      .limit(8)
-      .all();
+      .limit(8);
 
     // Build 7-day real activity chart from DB records
     const days: Array<{ date: string; imports: number; invitations: number }> = [];
@@ -162,7 +158,7 @@ export function createUserRouter(): Router {
       const dayEnd = dayStart.getTime() + 24 * 60 * 60 * 1000;
       const label = dayStart.toISOString().slice(5, 10);
 
-      const impRow = conn.db
+      const [impRow] = await conn.db
         .select({ count: sql<number>`count(*)` })
         .from(importRecords)
         .where(
@@ -172,10 +168,9 @@ export function createUserRouter(): Router {
             gte(importRecords.createdAt, dayStart.getTime()),
             sql`${importRecords.createdAt} < ${dayEnd}`,
           ),
-        )
-        .get();
+        );
 
-      const invRow = conn.db
+      const [invRow] = await conn.db
         .select({ count: sql<number>`count(*)` })
         .from(invitationEvents)
         .innerJoin(
@@ -188,8 +183,7 @@ export function createUserRouter(): Router {
             gte(invitationEvents.createdAt, dayStart.getTime()),
             sql`${invitationEvents.createdAt} < ${dayEnd}`,
           ),
-        )
-        .get();
+        );
 
       days.push({
         date: label,
@@ -227,9 +221,9 @@ export function createUserRouter(): Router {
       return;
     }
 
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const quota = checkSubscriptionAllowance(conn, userId, 'channel_lookup');
+    const quota = await checkSubscriptionAllowance(conn, userId, 'channel_lookup');
     if (!quota.allowed) {
       res.status(403).json({ error: quota.reason });
       return;
@@ -243,7 +237,7 @@ export function createUserRouter(): Router {
       });
 
       const now = Date.now();
-      const existing = conn.db
+      const [existing] = await conn.db
         .select()
         .from(telegramCommunities)
         .where(
@@ -252,12 +246,12 @@ export function createUserRouter(): Router {
             eq(telegramCommunities.telegramChatId, info.telegramChatId),
           ),
         )
-        .get();
+        .limit(1);
 
       let communityId: string;
       if (existing) {
         communityId = existing.id;
-        conn.db
+        await conn.db
           .update(telegramCommunities)
           .set({
             username: info.username,
@@ -271,32 +265,28 @@ export function createUserRouter(): Router {
             rawMetaJson: JSON.stringify(info),
             lastSyncedAt: now,
           })
-          .where(eq(telegramCommunities.id, existing.id))
-          .run();
+          .where(eq(telegramCommunities.id, existing.id));
       } else {
         communityId = generateId('com');
-        conn.db
-          .insert(telegramCommunities)
-          .values({
-            id: communityId,
-            userId,
-            telegramChatId: info.telegramChatId,
-            username: info.username,
-            title: info.title,
-            type: info.type,
-            description: info.description,
-            memberCount: info.memberCount,
-            photoFileId: info.photoFileId,
-            botIsAdmin: info.botIsAdmin,
-            canInviteUsers: info.canInviteUsers,
-            rawMetaJson: JSON.stringify(info),
-            lastSyncedAt: now,
-            createdAt: now,
-          })
-          .run();
+        await conn.db.insert(telegramCommunities).values({
+          id: communityId,
+          userId,
+          telegramChatId: info.telegramChatId,
+          username: info.username,
+          title: info.title,
+          type: info.type,
+          description: info.description,
+          memberCount: info.memberCount,
+          photoFileId: info.photoFileId,
+          botIsAdmin: info.botIsAdmin,
+          canInviteUsers: info.canInviteUsers,
+          rawMetaJson: JSON.stringify(info),
+          lastSyncedAt: now,
+          createdAt: now,
+        });
       }
 
-      logAudit(conn, {
+      await logAudit(conn, {
         actorUserId: userId,
         action: 'inspect_telegram_community',
         resourceType: 'telegram_community',
@@ -323,21 +313,21 @@ export function createUserRouter(): Router {
     }
   });
 
-  router.get('/telegram/communities', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
-    const list = conn.db
+  router.get('/telegram/communities', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
+    const rows = await conn.db
       .select()
       .from(telegramCommunities)
       .where(eq(telegramCommunities.userId, req.authUser!.id))
       .orderBy(desc(telegramCommunities.lastSyncedAt))
-      .limit(50)
-      .all()
-      .map((c) => ({
-        ...c,
-        photoUrl: c.photoFileId
-          ? `/api/telegram/photo/${encodeURIComponent(c.photoFileId)}`
-          : null,
-      }));
+      .limit(50);
+
+    const list = rows.map((c) => ({
+      ...c,
+      photoUrl: c.photoFileId
+        ? `/api/telegram/photo/${encodeURIComponent(c.photoFileId)}`
+        : null,
+    }));
     res.json({ communities: list });
   });
 
@@ -347,7 +337,7 @@ export function createUserRouter(): Router {
       res.status(400).json({ error: 'Invalid media identifier.' });
       return;
     }
-    const conn = getDatabase();
+    const conn = await getDatabase();
     try {
       const client = new TelegramBotClient(conn);
       const { buffer, contentType } = await client.getFileBytes(fileId);
@@ -359,7 +349,7 @@ export function createUserRouter(): Router {
     }
   });
 
-  router.post('/export/ids', (req: RequestWithAuth, res) => {
+  router.post('/export/ids', async (req: RequestWithAuth, res) => {
     const parsed = exportIdsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Provide at least one valid numeric ID to export.' });
@@ -376,8 +366,8 @@ export function createUserRouter(): Router {
       return;
     }
 
-    const conn = getDatabase();
-    logAudit(conn, {
+    const conn = await getDatabase();
+    await logAudit(conn, {
       actorUserId: req.authUser!.id,
       action: 'export_ids_csv',
       resourceType: 'csv_export',
@@ -392,16 +382,16 @@ export function createUserRouter(): Router {
     res.status(200).send(csv);
   });
 
-  router.get('/export/file/:fileId', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/export/file/:fileId', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const file = conn.db
+    const [file] = await conn.db
       .select()
       .from(importedFiles)
       .where(
         and(eq(importedFiles.id, paramStr(req.params.fileId)), eq(importedFiles.userId, userId)),
       )
-      .get();
+      .limit(1);
 
     if (!file) {
       res.status(404).json({ error: 'File not found.' });
@@ -409,7 +399,7 @@ export function createUserRouter(): Router {
     }
 
     const maxLimit = req.query.limit ? Number(req.query.limit) : undefined;
-    const rows = conn.db
+    const rows = await conn.db
       .select({ normalizedId: importRecords.normalizedId })
       .from(importRecords)
       .where(
@@ -419,8 +409,7 @@ export function createUserRouter(): Router {
           eq(importRecords.isDuplicate, false),
         ),
       )
-      .orderBy(asc(importRecords.rowNumber))
-      .all();
+      .orderBy(asc(importRecords.rowNumber));
 
     const ids = rows
       .map((r) => r.normalizedId)
@@ -443,26 +432,24 @@ export function createUserRouter(): Router {
     res.status(200).send(csv);
   });
 
-  router.get('/files', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/files', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize || 20)));
     const offset = (page - 1) * pageSize;
 
-    const files = conn.db
+    const files = await conn.db
       .select()
       .from(importedFiles)
       .where(eq(importedFiles.userId, req.authUser!.id))
       .orderBy(desc(importedFiles.createdAt))
       .limit(pageSize)
-      .offset(offset)
-      .all();
+      .offset(offset);
 
-    const totalRow = conn.db
+    const [totalRow] = await conn.db
       .select({ count: sql<number>`count(*)` })
       .from(importedFiles)
-      .where(eq(importedFiles.userId, req.authUser!.id))
-      .get();
+      .where(eq(importedFiles.userId, req.authUser!.id));
 
     res.json({
       files,
@@ -477,8 +464,8 @@ export function createUserRouter(): Router {
   router.post(
     '/files/import',
     upload.single('file'),
-    (req: RequestWithAuth, res) => {
-      const conn = getDatabase();
+    async (req: RequestWithAuth, res) => {
+      const conn = await getDatabase();
       const userId = req.authUser!.id;
 
       let content = '';
@@ -504,7 +491,7 @@ export function createUserRouter(): Router {
         return;
       }
 
-      const quota = checkSubscriptionAllowance(
+      const quota = await checkSubscriptionAllowance(
         conn,
         userId,
         'import_ids',
@@ -518,21 +505,18 @@ export function createUserRouter(): Router {
       const now = Date.now();
       const fileId = generateId('file');
 
-      conn.sqlite.transaction(() => {
-        conn.db
-          .insert(importedFiles)
-          .values({
-            id: fileId,
-            userId,
-            originalFilename,
-            totalRows: report.totalRows,
-            validRows: report.validRows,
-            invalidRows: report.invalidRows,
-            duplicateRows: report.duplicateRows,
-            status: 'ready',
-            createdAt: now,
-          })
-          .run();
+      await conn.db.transaction(async (tx) => {
+        await tx.insert(importedFiles).values({
+          id: fileId,
+          userId,
+          originalFilename,
+          totalRows: report.totalRows,
+          validRows: report.validRows,
+          invalidRows: report.invalidRows,
+          duplicateRows: report.duplicateRows,
+          status: 'ready',
+          createdAt: now,
+        });
 
         const chunkSize = 250;
         for (let i = 0; i < report.rows.length; i += chunkSize) {
@@ -548,10 +532,10 @@ export function createUserRouter(): Router {
             validationError: row.validationError,
             createdAt: now,
           }));
-          conn.db.insert(importRecords).values(batch).run();
+          await tx.insert(importRecords).values(batch);
         }
 
-        logAudit(conn, {
+        await logAudit(tx as unknown as AppDb, {
           actorUserId: userId,
           action: 'import_csv_file',
           resourceType: 'imported_file',
@@ -563,7 +547,7 @@ export function createUserRouter(): Router {
             validRows: report.validRows,
           },
         });
-      })();
+      });
 
       res.status(201).json({
         file: {
@@ -580,16 +564,16 @@ export function createUserRouter(): Router {
     },
   );
 
-  router.get('/files/:id/preview', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/files/:id/preview', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const file = conn.db
+    const [file] = await conn.db
       .select()
       .from(importedFiles)
       .where(
         and(eq(importedFiles.id, paramStr(req.params.id)), eq(importedFiles.userId, userId)),
       )
-      .get();
+      .limit(1);
 
     if (!file) {
       res.status(404).json({ error: 'Imported file not found.' });
@@ -600,49 +584,50 @@ export function createUserRouter(): Router {
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 50)));
     const offset = (page - 1) * pageSize;
 
-    const rows = conn.db
+    const rows = await conn.db
       .select()
       .from(importRecords)
       .where(eq(importRecords.fileId, file.id))
       .orderBy(asc(importRecords.rowNumber))
       .limit(pageSize)
-      .offset(offset)
-      .all();
+      .offset(offset);
 
     res.json({ file, rows, pagination: { page, pageSize, total: file.totalRows } });
   });
 
-  router.post('/files/:id/remove-invalid', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.post('/files/:id/remove-invalid', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const file = conn.db
+    const [file] = await conn.db
       .select()
       .from(importedFiles)
       .where(
         and(eq(importedFiles.id, paramStr(req.params.id)), eq(importedFiles.userId, userId)),
       )
-      .get();
+      .limit(1);
 
     if (!file) {
       res.status(404).json({ error: 'Imported file not found.' });
       return;
     }
 
-    const updatedFile = conn.sqlite.transaction(() => {
-      conn.sqlite
-        .prepare(
-          'DELETE FROM import_records WHERE file_id = ? AND (is_valid = 0 OR is_duplicate = 1)',
-        )
-        .run(file.id);
+    const updatedFile = await conn.db.transaction(async (tx) => {
+      await tx
+        .delete(importRecords)
+        .where(
+          and(
+            eq(importRecords.fileId, file.id),
+            or(eq(importRecords.isValid, false), eq(importRecords.isDuplicate, true)),
+          ),
+        );
 
-      const remaining = conn.db
+      const [remaining] = await tx
         .select({ count: sql<number>`count(*)` })
         .from(importRecords)
-        .where(eq(importRecords.fileId, file.id))
-        .get();
+        .where(eq(importRecords.fileId, file.id));
 
       const validCount = Number(remaining?.count ?? 0);
-      conn.db
+      await tx
         .update(importedFiles)
         .set({
           totalRows: validCount,
@@ -650,49 +635,47 @@ export function createUserRouter(): Router {
           invalidRows: 0,
           duplicateRows: 0,
         })
-        .where(eq(importedFiles.id, file.id))
-        .run();
+        .where(eq(importedFiles.id, file.id));
 
-      return conn.db
+      const [reloaded] = await tx
         .select()
         .from(importedFiles)
         .where(eq(importedFiles.id, file.id))
-        .get()!;
-    })();
+        .limit(1);
+      return reloaded;
+    });
 
-    const previewRows = conn.db
+    const previewRows = await conn.db
       .select()
       .from(importRecords)
       .where(eq(importRecords.fileId, file.id))
       .orderBy(asc(importRecords.rowNumber))
-      .limit(100)
-      .all();
+      .limit(100);
 
     res.json({ file: updatedFile, previewRows });
   });
 
-  router.delete('/files/:id', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.delete('/files/:id', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const file = conn.db
+    const [file] = await conn.db
       .select()
       .from(importedFiles)
       .where(
         and(eq(importedFiles.id, paramStr(req.params.id)), eq(importedFiles.userId, userId)),
       )
-      .get();
+      .limit(1);
 
     if (!file) {
       res.status(404).json({ error: 'File not found.' });
       return;
     }
 
-    const linkedCampaign = conn.db
+    const [linkedCampaign] = await conn.db
       .select()
       .from(invitationCampaigns)
       .where(eq(invitationCampaigns.fileId, file.id))
-      .limit(1)
-      .get();
+      .limit(1);
 
     if (linkedCampaign) {
       res.status(409).json({
@@ -701,15 +684,15 @@ export function createUserRouter(): Router {
       return;
     }
 
-    conn.db.delete(importedFiles).where(eq(importedFiles.id, file.id)).run();
+    await conn.db.delete(importedFiles).where(eq(importedFiles.id, file.id));
     res.json({ ok: true });
   });
 
-  router.get('/campaigns', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/campaigns', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
 
-    const rows = conn.db
+    const rows = await conn.db
       .select({
         campaign: invitationCampaigns,
         communityTitle: telegramCommunities.title,
@@ -724,8 +707,7 @@ export function createUserRouter(): Router {
       .innerJoin(importedFiles, eq(invitationCampaigns.fileId, importedFiles.id))
       .where(eq(invitationCampaigns.userId, userId))
       .orderBy(desc(invitationCampaigns.createdAt))
-      .limit(50)
-      .all();
+      .limit(50);
 
     res.json({
       campaigns: rows.map((r) => ({
@@ -737,18 +719,18 @@ export function createUserRouter(): Router {
     });
   });
 
-  router.post('/campaigns', (req: RequestWithAuth, res) => {
+  router.post('/campaigns', async (req: RequestWithAuth, res) => {
     const parsed = createCampaignSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid campaign configuration.' });
       return;
     }
 
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
     const data = parsed.data;
 
-    const community = conn.db
+    const [community] = await conn.db
       .select()
       .from(telegramCommunities)
       .where(
@@ -757,20 +739,20 @@ export function createUserRouter(): Router {
           eq(telegramCommunities.userId, userId),
         ),
       )
-      .get();
+      .limit(1);
 
     if (!community) {
       res.status(404).json({ error: 'Destination community not found.' });
       return;
     }
 
-    const file = conn.db
+    const [file] = await conn.db
       .select()
       .from(importedFiles)
       .where(
         and(eq(importedFiles.id, data.fileId), eq(importedFiles.userId, userId)),
       )
-      .get();
+      .limit(1);
 
     if (!file || file.validRows === 0) {
       res.status(400).json({ error: 'Select a valid CSV file with at least 1 valid record.' });
@@ -778,7 +760,7 @@ export function createUserRouter(): Router {
     }
 
     const effectiveSize = Math.min(data.maxSize, file.validRows);
-    const quota = checkSubscriptionAllowance(
+    const quota = await checkSubscriptionAllowance(
       conn,
       userId,
       'create_campaign',
@@ -791,26 +773,23 @@ export function createUserRouter(): Router {
 
     const now = Date.now();
     const campaignId = generateId('cmp');
-    conn.db
-      .insert(invitationCampaigns)
-      .values({
-        id: campaignId,
-        userId,
-        communityId: community.id,
-        fileId: file.id,
-        name: data.name,
-        messageTemplate: data.messageTemplate,
-        delaySeconds: Math.max(2, data.delaySeconds),
-        maxSize: effectiveSize,
-        createsJoinRequest: data.createsJoinRequest,
-        status: 'draft',
-        totalEligible: file.validRows,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await conn.db.insert(invitationCampaigns).values({
+      id: campaignId,
+      userId,
+      communityId: community.id,
+      fileId: file.id,
+      name: data.name,
+      messageTemplate: data.messageTemplate,
+      delaySeconds: Math.max(2, data.delaySeconds),
+      maxSize: effectiveSize,
+      createsJoinRequest: data.createsJoinRequest,
+      status: 'draft',
+      totalEligible: file.validRows,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    logAudit(conn, {
+    await logAudit(conn, {
       actorUserId: userId,
       action: 'create_campaign',
       resourceType: 'invitation_campaign',
@@ -819,19 +798,19 @@ export function createUserRouter(): Router {
       details: { name: data.name, effectiveSize },
     });
 
-    const created = conn.db
+    const [created] = await conn.db
       .select()
       .from(invitationCampaigns)
       .where(eq(invitationCampaigns.id, campaignId))
-      .get();
+      .limit(1);
 
     res.status(201).json({ campaign: created });
   });
 
-  router.get('/campaigns/:id', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/campaigns/:id', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const campaign = conn.db
+    const [campaign] = await conn.db
       .select()
       .from(invitationCampaigns)
       .where(
@@ -840,42 +819,40 @@ export function createUserRouter(): Router {
           eq(invitationCampaigns.userId, userId),
         ),
       )
-      .get();
+      .limit(1);
 
     if (!campaign) {
       res.status(404).json({ error: 'Campaign not found.' });
       return;
     }
 
-    const events = conn.db
+    const events = await conn.db
       .select()
       .from(invitationEvents)
       .where(eq(invitationEvents.campaignId, campaign.id))
       .orderBy(desc(invitationEvents.createdAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
-    const requests = conn.db
+    const requests = await conn.db
       .select()
       .from(joinRequests)
       .where(eq(joinRequests.communityId, campaign.communityId))
       .orderBy(desc(joinRequests.requestedAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
     res.json({ campaign, events, joinRequests: requests });
   });
 
-  router.post('/campaigns/:id/:action', (req: RequestWithAuth, res) => {
+  router.post('/campaigns/:id/:action', async (req: RequestWithAuth, res) => {
     const action = paramStr(req.params.action);
     if (!['start', 'pause', 'resume', 'cancel'].includes(action)) {
       res.status(400).json({ error: 'Unsupported campaign action.' });
       return;
     }
 
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const campaign = conn.db
+    const [campaign] = await conn.db
       .select()
       .from(invitationCampaigns)
       .where(
@@ -884,7 +861,7 @@ export function createUserRouter(): Router {
           eq(invitationCampaigns.userId, userId),
         ),
       )
-      .get();
+      .limit(1);
 
     if (!campaign) {
       res.status(404).json({ error: 'Campaign not found.' });
@@ -898,7 +875,7 @@ export function createUserRouter(): Router {
     let completedAt = campaign.completedAt;
 
     if (action === 'start' || action === 'resume') {
-      const sub = getUserSubscriptionSummary(conn, userId);
+      const sub = await getUserSubscriptionSummary(conn, userId);
       if (!sub || !sub.isActive) {
         res.status(403).json({ error: 'An active subscription is required to run campaigns.' });
         return;
@@ -923,7 +900,7 @@ export function createUserRouter(): Router {
       completedAt = now;
     }
 
-    conn.db
+    await conn.db
       .update(invitationCampaigns)
       .set({
         status: nextStatus,
@@ -932,10 +909,9 @@ export function createUserRouter(): Router {
         completedAt,
         updatedAt: now,
       })
-      .where(eq(invitationCampaigns.id, campaign.id))
-      .run();
+      .where(eq(invitationCampaigns.id, campaign.id));
 
-    logAudit(conn, {
+    await logAudit(conn, {
       actorUserId: userId,
       action: `campaign_${action}`,
       resourceType: 'invitation_campaign',
@@ -943,18 +919,18 @@ export function createUserRouter(): Router {
       ipAddress: getClientIp(req),
     });
 
-    const updated = conn.db
+    const [updated] = await conn.db
       .select()
       .from(invitationCampaigns)
       .where(eq(invitationCampaigns.id, campaign.id))
-      .get();
+      .limit(1);
     res.json({ campaign: updated });
   });
 
-  router.get('/join-requests', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/join-requests', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const rows = conn.db
+    const rows = await conn.db
       .select({
         request: joinRequests,
         communityTitle: telegramCommunities.title,
@@ -967,8 +943,7 @@ export function createUserRouter(): Router {
       )
       .where(eq(telegramCommunities.userId, userId))
       .orderBy(desc(joinRequests.requestedAt))
-      .limit(100)
-      .all();
+      .limit(100);
 
     res.json({
       joinRequests: rows.map((r) => ({
@@ -986,9 +961,9 @@ export function createUserRouter(): Router {
       return;
     }
 
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const row = conn.db
+    const [row] = await conn.db
       .select({
         jr: joinRequests,
         community: telegramCommunities,
@@ -1001,7 +976,7 @@ export function createUserRouter(): Router {
       .where(
         and(eq(joinRequests.id, paramStr(req.params.id)), eq(telegramCommunities.userId, userId)),
       )
-      .get();
+      .limit(1);
 
     if (!row) {
       res.status(404).json({ error: 'Join request not found.' });
@@ -1031,19 +1006,18 @@ export function createUserRouter(): Router {
       const now = Date.now();
       const newStatus = decision === 'approve' ? 'approved' : 'declined';
 
-      conn.sqlite.transaction(() => {
-        conn.db
+      await conn.db.transaction(async (tx) => {
+        await tx
           .update(joinRequests)
           .set({
             status: newStatus,
             reviewedByUserId: userId,
             reviewedAt: now,
           })
-          .where(eq(joinRequests.id, row.jr.id))
-          .run();
+          .where(eq(joinRequests.id, row.jr.id));
 
         if (row.jr.campaignId) {
-          conn.db
+          await tx
             .update(invitationCampaigns)
             .set(
               decision === 'approve'
@@ -1056,10 +1030,9 @@ export function createUserRouter(): Router {
                     updatedAt: now,
                   },
             )
-            .where(eq(invitationCampaigns.id, row.jr.campaignId))
-            .run();
+            .where(eq(invitationCampaigns.id, row.jr.campaignId));
         }
-      })();
+      });
 
       res.json({ ok: true, status: newStatus });
     } catch (err) {
@@ -1071,26 +1044,26 @@ export function createUserRouter(): Router {
     }
   });
 
-  router.get('/subscription', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/subscription', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const subscription = getUserSubscriptionSummary(conn, userId);
-    const usage = getUserUsageMetrics(conn, userId);
-    const plans = conn.db
+    const subscription = await getUserSubscriptionSummary(conn, userId);
+    const usage = await getUserUsageMetrics(conn, userId);
+    const planRows = await conn.db
       .select()
       .from(subscriptionPlans)
       .where(eq(subscriptionPlans.isActive, true))
-      .orderBy(asc(subscriptionPlans.sortOrder))
-      .all()
-      .map((p) => {
-        let features: string[] = [];
-        try {
-          features = JSON.parse(p.featuresJson) as string[];
-        } catch {
-          features = [];
-        }
-        return { ...p, features };
-      });
+      .orderBy(asc(subscriptionPlans.sortOrder));
+
+    const plans = planRows.map((p) => {
+      let features: string[] = [];
+      try {
+        features = JSON.parse(p.featuresJson) as string[];
+      } catch {
+        features = [];
+      }
+      return { ...p, features };
+    });
 
     const provider = getPaymentProvider();
     res.json({
@@ -1103,12 +1076,12 @@ export function createUserRouter(): Router {
 
   router.post('/subscription/checkout', async (req: RequestWithAuth, res) => {
     const planId = typeof req.body?.planId === 'string' ? req.body.planId : '';
-    const conn = getDatabase();
-    const plan = conn.db
+    const conn = await getDatabase();
+    const [plan] = await conn.db
       .select()
       .from(subscriptionPlans)
       .where(and(eq(subscriptionPlans.id, planId), eq(subscriptionPlans.isActive, true)))
-      .get();
+      .limit(1);
 
     if (!plan) {
       res.status(404).json({ error: 'Selected plan not found.' });
@@ -1138,86 +1111,79 @@ export function createUserRouter(): Router {
     res.json(checkout);
   });
 
-  router.get('/activity', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
+  router.get('/activity', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
     const userId = req.authUser!.id;
-    const audit = conn.db
+    const audit = await conn.db
       .select()
       .from(auditLogs)
       .where(eq(auditLogs.actorUserId, userId))
       .orderBy(desc(auditLogs.createdAt))
-      .limit(50)
-      .all();
+      .limit(50);
 
-    const apiCalls = conn.db
+    const apiCalls = await conn.db
       .select()
       .from(telegramApiLogs)
       .where(eq(telegramApiLogs.userId, userId))
       .orderBy(desc(telegramApiLogs.createdAt))
-      .limit(50)
-      .all();
+      .limit(50);
 
     res.json({ auditLogs: audit, telegramApiLogs: apiCalls });
   });
 
-  router.patch('/settings/profile', (req: RequestWithAuth, res) => {
+  router.patch('/settings/profile', async (req: RequestWithAuth, res) => {
     const parsed = profileUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Display name must be 2 to 100 characters.' });
       return;
     }
-    const conn = getDatabase();
-    conn.db
+    const conn = await getDatabase();
+    await conn.db
       .update(users)
       .set({ name: parsed.data.name, updatedAt: Date.now() })
-      .where(eq(users.id, req.authUser!.id))
-      .run();
+      .where(eq(users.id, req.authUser!.id));
 
     res.json({ ok: true, name: parsed.data.name });
   });
 
-  router.get('/support', (req: RequestWithAuth, res) => {
-    const conn = getDatabase();
-    const tickets = conn.db
+  router.get('/support', async (req: RequestWithAuth, res) => {
+    const conn = await getDatabase();
+    const tickets = await conn.db
       .select()
       .from(supportTickets)
       .where(eq(supportTickets.userId, req.authUser!.id))
       .orderBy(desc(supportTickets.createdAt))
-      .limit(50)
-      .all();
+      .limit(50);
     res.json({ tickets });
   });
 
-  router.post('/support', (req: RequestWithAuth, res) => {
+  router.post('/support', async (req: RequestWithAuth, res) => {
     const parsed = supportTicketSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Complete subject, category, and message (min 10 chars).' });
       return;
     }
 
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const now = Date.now();
     const id = generateId('tkt');
-    conn.db
-      .insert(supportTickets)
-      .values({
-        id,
-        userId: req.authUser!.id,
-        subject: parsed.data.subject,
-        category: parsed.data.category,
-        priority: parsed.data.priority,
-        message: parsed.data.message,
-        status: 'open',
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+    await conn.db.insert(supportTickets).values({
+      id,
+      userId: req.authUser!.id,
+      subject: parsed.data.subject,
+      category: parsed.data.category,
+      priority: parsed.data.priority,
+      message: parsed.data.message,
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    const ticket = conn.db
+    const [ticket] = await conn.db
       .select()
       .from(supportTickets)
       .where(eq(supportTickets.id, id))
-      .get();
+      .limit(1);
 
     res.status(201).json({ ticket });
   });

@@ -1,14 +1,18 @@
-import { loadConfig } from '../config/env.ts';
 import {
   createDatabaseConnection,
   runMigrations,
   seedInitialData,
 } from './index.ts';
 
-const cfg = loadConfig();
-const conn = createDatabaseConnection(cfg.databasePath);
-runMigrations(conn);
-seedInitialData(conn);
-conn.sqlite.close();
+async function main(): Promise<void> {
+  const conn = createDatabaseConnection();
+  await runMigrations(conn);
+  await seedInitialData(conn);
+  await conn.close();
+  console.log(`Database migrations and seed completed (${conn.driver}).`);
+}
 
-console.log(`SQLite migrations and seed completed at ${cfg.databasePath}`);
+main().catch((err) => {
+  console.error('Migration failed:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

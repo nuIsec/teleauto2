@@ -1,13 +1,14 @@
 import { defineConfig } from 'drizzle-kit';
 
-const rawUrl = process.env.DATABASE_URL || 'file:./data/app.db';
-const dbPath = rawUrl.startsWith('file:') ? rawUrl.slice(5) : rawUrl;
-
 export default defineConfig({
   schema: './server/src/database/schema.ts',
   out: './server/src/database/migrations',
-  dialect: 'sqlite',
+  dialect: 'mysql',
   dbCredentials: {
-    url: dbPath,
+    host: process.env.DATABASE_HOST || '127.0.0.1',
+    port: Number(process.env.DATABASE_PORT || 3306),
+    user: process.env.DATABASE_USER || 'root',
+    password: process.env.DATABASE_PASSWORD || '',
+    database: process.env.DATABASE_NAME || 'app',
   },
 });

@@ -9,8 +9,10 @@ import { eq } from 'drizzle-orm';
 import {
   createDatabaseConnection,
   generateId,
+  resetDatabaseCacheForTests,
   runMigrations,
   seedInitialData,
+  type DatabaseConnection,
 } from '../database/index.ts';
 import {
   sessions,
@@ -34,23 +36,25 @@ import {
   getAuthorizedDecryptedSession,
   listUserTelegramAccounts,
   MtprotoSessionError,
-  revokeTelegramAccountSession,
   saveEncryptedTelegramAccount,
 } from '../services/mtprotoSessionService.ts';
 import { sha256Hex } from '../utils/crypto.ts';
 import { createApiApp } from '../../../server.ts';
 
-function createTempTestDb() {
+async function createTempTestDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telebridge-mtproto-test-'));
   const dbPath = path.join(dir, 'test.db');
-  const conn = createDatabaseConnection(dbPath);
-  runMigrations(conn);
-  seedInitialData(conn);
+  const conn = createDatabaseConnection({
+    fallbackPath: dbPath,
+    forceLocalFallback: true,
+  });
+  await runMigrations(conn);
+  await seedInitialData(conn);
   return {
     conn,
-    cleanup: () => {
+    cleanup: async () => {
       try {
-        conn.sqlite.close();
+        await conn.close();
       } catch {
         // ignore
       }
@@ -59,25 +63,22 @@ function createTempTestDb() {
   };
 }
 
-function seedTestUser(
-  conn: ReturnType<typeof createDatabaseConnection>,
+async function seedTestUser(
+  conn: DatabaseConnection,
   email: string,
   name: string,
-) {
+): Promise<string> {
   const now = Date.now();
   const id = generateId('usr');
-  conn.db
-    .insert(users)
-    .values({
-      id,
-      email,
-      name,
-      role: 'user',
-      status: 'active',
-      createdAt: now,
-      updatedAt: now,
-    })
-    .run();
+  await conn.db.insert(users).values({
+    id,
+    email,
+    name,
+    role: 'user',
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+  });
   return id;
 }
 
@@ -211,10 +212,10 @@ test('Invalid MTProto credentials fail validation without leaking credential val
 });
 
 test('MTProto initialization prevents duplicate concurrent clients and verifies connection', async () => {
-  const { conn, cleanup } = createTempTestDb();
+  const { conn, cleanup } = await createTempTestDb();
   try {
-    const userId = seedTestUser(conn, 'owner@example.com', 'Owner');
-    const saved = saveEncryptedTelegramAccount(conn, {
+    const userId = await seedTestUser(conn, 'owner@example.com', 'Owner');
+    const saved = await saveEncryptedTelegramAccount(conn, {
       userId,
       rawSessionString: '1BVtsOH8BuTestSessionStringABCDEF',
       telegramUserId: '555111',
@@ -263,15 +264,15 @@ test('MTProto initialization prevents duplicate concurrent clients and verifies 
     assert.equal(mockClient.disconnectCalls, 1);
     assert.equal(mockClient.destroyCalls, 1);
   } finally {
-    cleanup();
+    await cleanup();
   }
 });
 
 test('MTProto connection failures and timeouts clean up client resources safely', async () => {
-  const { conn, cleanup } = createTempTestDb();
+  const { conn, cleanup } = await createTempTestDb();
   try {
-    const userId = seedTestUser(conn, 'timeout@example.com', 'Timeout User');
-    const saved = saveEncryptedTelegramAccount(conn, {
+    const userId = await seedTestUser(conn, 'timeout@example.com', 'Timeout User');
+    const saved = await saveEncryptedTelegramAccount(conn, {
       userId,
       rawSessionString: '1BVtsOH8BuTimeoutSessionString12345',
     });
@@ -328,26 +329,26 @@ test('MTProto connection failures and timeouts clean up client resources safely'
         err instanceof MtprotoServiceError && err.code === 'SESSION_REVOKED',
     );
 
-    const row = conn.db
+    const [row] = await conn.db
       .select()
       .from(telegramAccounts)
       .where(eq(telegramAccounts.id, saved.id))
-      .get();
+      .limit(1);
     assert.equal(row?.accountStatus, 'revoked');
     assert.equal(row?.encryptedSession, '');
   } finally {
-    cleanup();
+    await cleanup();
   }
 });
 
 test('Session encryption at rest, cross-user isolation, revocation, and disconnection work strictly', async () => {
-  const { conn, cleanup } = createTempTestDb();
+  const { conn, cleanup } = await createTempTestDb();
   try {
-    const userA = seedTestUser(conn, 'usera@example.com', 'User A');
-    const userB = seedTestUser(conn, 'userb@example.com', 'User B');
+    const userA = await seedTestUser(conn, 'usera@example.com', 'User A');
+    const userB = await seedTestUser(conn, 'userb@example.com', 'User B');
     const secretSession = '1BVtsOH8BuSensitiveSecretSessionValueXYZ';
 
-    const saved = saveEncryptedTelegramAccount(conn, {
+    const saved = await saveEncryptedTelegramAccount(conn, {
       userId: userA,
       rawSessionString: secretSession,
       telegramUserId: '111222',
@@ -359,25 +360,25 @@ test('Session encryption at rest, cross-user isolation, revocation, and disconne
     assert.equal(JSON.stringify(saved).includes(secretSession), false);
 
     // Raw DB row stores AES-256-GCM ciphertext, not plaintext
-    const dbRow = conn.db
+    const [dbRow] = await conn.db
       .select()
       .from(telegramAccounts)
       .where(eq(telegramAccounts.id, saved.id))
-      .get();
+      .limit(1);
     assert.ok(dbRow);
     assert.notEqual(dbRow.encryptedSession, secretSession);
     assert.equal(dbRow.encryptedSession.includes(secretSession), false);
     assert.equal(dbRow.encryptedSession.split(':').length, 3);
 
     // Owner decrypts cleanly
-    const decrypted = getAuthorizedDecryptedSession(conn, {
+    const decrypted = await getAuthorizedDecryptedSession(conn, {
       accountId: saved.id,
       userId: userA,
     });
     assert.equal(decrypted.sessionString, secretSession);
 
     // Cross-user isolation: User B cannot access User A's session
-    assert.throws(
+    await assert.rejects(
       () =>
         getAuthorizedDecryptedSession(conn, {
           accountId: saved.id,
@@ -386,7 +387,7 @@ test('Session encryption at rest, cross-user isolation, revocation, and disconne
       (err: unknown) =>
         err instanceof MtprotoSessionError && err.statusCode === 404,
     );
-    assert.equal(listUserTelegramAccounts(conn, userB).length, 0);
+    assert.equal((await listUserTelegramAccounts(conn, userB)).length, 0);
 
     // Revocation blocks future decryption and scrubs encrypted bytes
     const mockClient = createMockMtprotoClient();
@@ -408,7 +409,7 @@ test('Session encryption at rest, cross-user isolation, revocation, and disconne
     });
     assert.equal(revoked, true);
     assert.equal(manager.getActiveClientCount(), 0);
-    assert.throws(
+    await assert.rejects(
       () =>
         getAuthorizedDecryptedSession(conn, {
           accountId: saved.id,
@@ -419,7 +420,7 @@ test('Session encryption at rest, cross-user isolation, revocation, and disconne
     );
 
     // Re-link then test full disconnection + remote logOut + DB deletion
-    const saved2 = saveEncryptedTelegramAccount(conn, {
+    const saved2 = await saveEncryptedTelegramAccount(conn, {
       userId: userA,
       rawSessionString: '1BVtsOH8BuSecondSessionXYZ',
     });
@@ -433,7 +434,7 @@ test('Session encryption at rest, cross-user isolation, revocation, and disconne
     });
 
     // Cross-user disconnect attempt must fail
-    const crossUserDelete = deleteAndScrubTelegramAccount(conn, {
+    const crossUserDelete = await deleteAndScrubTelegramAccount(conn, {
       accountId: saved2.id,
       userId: userB,
     });
@@ -446,21 +447,20 @@ test('Session encryption at rest, cross-user isolation, revocation, and disconne
     assert.equal(disconnected, true);
     assert.equal(mockClient2.logOutCalls, 1);
 
-    const remaining = conn.db
+    const remaining = await conn.db
       .select()
       .from(telegramAccounts)
-      .where(eq(telegramAccounts.id, saved2.id))
-      .all();
+      .where(eq(telegramAccounts.id, saved2.id));
     assert.equal(remaining.length, 0);
   } finally {
-    cleanup();
+    await cleanup();
   }
 });
 
 test('Official 2-step explicit phone auth links encrypted session and rejects insecure 2FA password prompts', async () => {
-  const { conn, cleanup } = createTempTestDb();
+  const { conn, cleanup } = await createTempTestDb();
   try {
-    const userId = seedTestUser(conn, 'authflow@example.com', 'Auth User');
+    const userId = await seedTestUser(conn, 'authflow@example.com', 'Auth User');
     const mockClient = createMockMtprotoClient();
     const manager = new MtprotoClientManager(conn, {
       credentialsOverride: {
@@ -513,11 +513,10 @@ test('Official 2-step explicit phone auth links encrypted session and rejects in
     assert.equal(linked.telegramUsername, '@verified_member');
 
     // Challenge is consumed and deleted (cannot be replayed)
-    const leftoverChallenges = conn.db
+    const leftoverChallenges = await conn.db
       .select()
       .from(telegramMtprotoChallenges)
-      .where(eq(telegramMtprotoChallenges.id, start.challengeId))
-      .all();
+      .where(eq(telegramMtprotoChallenges.id, start.challengeId));
     assert.equal(leftoverChallenges.length, 0);
 
     // 2FA password requirement fails cleanly without requesting password
@@ -552,15 +551,25 @@ test('Official 2-step explicit phone auth links encrypted session and rejects in
         err.code === 'SESSION_PASSWORD_NEEDED',
     );
   } finally {
-    cleanup();
+    await cleanup();
   }
 });
 
 test('MTProto HTTP endpoints enforce auth, strict user isolation, and never leak credentials', async () => {
-  const prevDbUrl = process.env.DATABASE_URL;
+  const prevDb = {
+    DATABASE_HOST: process.env.DATABASE_HOST,
+    DATABASE_USER: process.env.DATABASE_USER,
+    DATABASE_NAME: process.env.DATABASE_NAME,
+    DATABASE_PASSWORD: process.env.DATABASE_PASSWORD,
+  };
+  delete process.env.DATABASE_HOST;
+  delete process.env.DATABASE_USER;
+  delete process.env.DATABASE_NAME;
+  delete process.env.DATABASE_PASSWORD;
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telebridge-mtproto-http-'));
   const dbPath = path.join(dir, 'http.db');
-  process.env.DATABASE_URL = `file:${dbPath}`;
+  await resetDatabaseCacheForTests({ fallbackPath: dbPath });
 
   const app = createApiApp();
   const server = http.createServer(app);
@@ -576,51 +585,45 @@ test('MTProto HTTP endpoints enforce auth, strict user isolation, and never leak
 
     // Seed two authenticated users directly in test DB
     const { getDatabase } = await import('../database/index.ts');
-    const conn = getDatabase();
+    const conn = await getDatabase();
     const now = Date.now();
     const userA = generateId('usr');
     const userB = generateId('usr');
     const tokenB = crypto.randomBytes(24).toString('hex');
-    conn.db
-      .insert(users)
-      .values([
-        {
-          id: userA,
-          email: 'http-a@example.com',
-          name: 'User A',
-          role: 'user',
-          status: 'active',
-          createdAt: now,
-          updatedAt: now,
-        },
-        {
-          id: userB,
-          email: 'http-b@example.com',
-          name: 'User B',
-          role: 'user',
-          status: 'active',
-          createdAt: now,
-          updatedAt: now,
-        },
-      ])
-      .run();
+    await conn.db.insert(users).values([
+      {
+        id: userA,
+        email: 'http-a@example.com',
+        name: 'User A',
+        role: 'user',
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: userB,
+        email: 'http-b@example.com',
+        name: 'User B',
+        role: 'user',
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
 
-    const accountA = saveEncryptedTelegramAccount(conn, {
+    const accountA = await saveEncryptedTelegramAccount(conn, {
       userId: userA,
       rawSessionString: '1BVtsOH8BuSecretHttpSessionA',
       telegramUsername: '@http_a',
     });
 
-    conn.db
-      .insert(sessions)
-      .values({
-        id: generateId('ses'),
-        userId: userB,
-        tokenHash: sha256Hex(tokenB),
-        expiresAt: now + 3600000,
-        createdAt: now,
-      })
-      .run();
+    await conn.db.insert(sessions).values({
+      id: generateId('ses'),
+      userId: userB,
+      tokenHash: sha256Hex(tokenB),
+      expiresAt: now + 3600000,
+      createdAt: now,
+    });
 
     // User B status never returns User A's accounts or any secrets
     const statusRes = await fetch(`${baseUrl}/api/mtproto/status`, {
@@ -660,8 +663,11 @@ test('MTProto HTTP endpoints enforce auth, strict user isolation, and never leak
     assert.equal(crossDelete.status, 404);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
-    else delete process.env.DATABASE_URL;
+    await resetDatabaseCacheForTests({ fallbackPath: null });
+    for (const [k, v] of Object.entries(prevDb)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

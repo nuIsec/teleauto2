@@ -35,11 +35,11 @@ TeleBridge maintains two strictly separated Telegram integration services so Bot
 - **Explicit User Authorization**: `POST /api/mtproto/auth/start` requires `explicitAuthorization: true` and uses Telegram's official `sendCode` flow. Verification codes and phone numbers are never written to application logs.
 - **Confirmation Gate**: `POST /api/mtproto/auth/verify` requires `confirmAccountLink: true` and consumes a single-use, 5-minute encrypted challenge row (`telegram_mtproto_challenges`).
 - **2FA Safety**: If Telegram returns `SESSION_PASSWORD_NEEDED`, the flow stops cleanly and never prompts for or transmits a Telegram cloud 2FA password.
-- **Encryption at Rest**: Linked MTProto `StringSession` payloads are encrypted using `ENCRYPTION_KEY` via AES-256-GCM (`iv:authTag:ciphertext`) in the `telegram_accounts` SQLite table.
+- **Encryption at Rest**: Linked MTProto `StringSession` payloads are encrypted using `ENCRYPTION_KEY` via AES-256-GCM (`iv:authTag:ciphertext`) in the `telegram_accounts` MySQL table.
 - **Strict Ownership Isolation**: Every lookup, connection check, revocation, and disconnection query filters by both `accountId` and `req.authUser.id`. Session strings are never returned to the frontend.
 - **Revocation & Disconnection**:
   - Revoking a session (`POST /api/mtproto/accounts/:id/revoke` or `/api/admin/mtproto/accounts/:id/revoke`) evicts the cached client, scrubs `encrypted_session`, and sets `account_status = 'revoked'`.
-  - Disconnecting (`DELETE /api/mtproto/accounts/:id`) attempts remote `auth.LogOut`, destroys the local client, overwrites and deletes the SQLite row, and writes a sanitized audit log.
+  - Disconnecting (`DELETE /api/mtproto/accounts/:id`) attempts remote `auth.LogOut`, destroys the local client, overwrites and deletes the MySQL record, and writes a sanitized audit log.
 
 ## 3. Compliance Boundaries
 

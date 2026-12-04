@@ -627,6 +627,7 @@ export function UserDashboardApp() {
                   accept=".csv,.txt,text/csv,text/plain"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.currentTarget.value = '';
                     if (f) void handleCsvUpload(f);
                   }}
                   className="sr-only"
@@ -695,14 +696,24 @@ export function UserDashboardApp() {
                       <span>Remove invalid records</span>
                     </button>
                   )}
-                  <a
-                    href={`/api/export/file/${lastImportReport.file.id}`}
-                    download="ids.csv"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-500"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Export Clean ids.csv</span>
-                  </a>
+                  {lastImportReport.file.validRows > 0 ? (
+                    <a
+                      href={`/api/export/file/${lastImportReport.file.id}`}
+                      download="ids.csv"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-500"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Export Clean ids.csv</span>
+                    </a>
+                  ) : (
+                    <span
+                      aria-disabled="true"
+                      className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100 px-3.5 py-2 text-xs font-medium text-zinc-400 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-500"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>No Valid IDs to Export</span>
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -785,14 +796,24 @@ export function UserDashboardApp() {
                           >
                             <Eye className="h-3.5 w-3.5" />
                           </button>
-                          <a
-                            href={`/api/export/file/${file.id}`}
-                            download="ids.csv"
-                            aria-label={`Download ${file.originalFilename}`}
-                            className="rounded-lg border border-zinc-200 p-1.5 text-emerald-600 hover:bg-emerald-500/10 dark:border-white/10 dark:text-emerald-400"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                          </a>
+                          {file.validRows > 0 ? (
+                            <a
+                              href={`/api/export/file/${file.id}`}
+                              download="ids.csv"
+                              aria-label={`Download ${file.originalFilename}`}
+                              className="rounded-lg border border-zinc-200 p-1.5 text-emerald-600 hover:bg-emerald-500/10 dark:border-white/10 dark:text-emerald-400"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          ) : (
+                            <span
+                              aria-disabled="true"
+                              title="No valid numeric IDs available to export"
+                              className="cursor-not-allowed rounded-lg border border-zinc-200 p-1.5 text-zinc-300 dark:border-white/10 dark:text-zinc-600"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handleDeleteFile(file.id)}

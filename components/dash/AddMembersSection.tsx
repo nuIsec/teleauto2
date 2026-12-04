@@ -134,6 +134,7 @@ export function AddMembersSection({
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const file = e.target.files?.[0];
+    e.currentTarget.value = '';
     if (!file) return;
     setUploadingCsv(true);
     try {

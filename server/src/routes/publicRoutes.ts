@@ -7,10 +7,10 @@ import { platformSettings, subscriptionPlans } from '../database/schema.ts';
 export function createPublicRouter(): Router {
   const router = Router();
 
-  router.get('/health', (_req, res) => {
+  router.get('/health', async (_req, res) => {
     try {
-      const conn = getDatabase();
-      conn.sqlite.prepare('SELECT 1').get();
+      const conn = await getDatabase();
+      await conn.executeRaw('SELECT 1');
       const cfg = loadConfig();
       const integrations = getIntegrationStatus(cfg);
       res.json({
@@ -27,44 +27,44 @@ export function createPublicRouter(): Router {
     }
   });
 
-  router.get('/public/landing', (_req, res) => {
-    const conn = getDatabase();
+  router.get('/public/landing', async (_req, res) => {
+    const conn = await getDatabase();
     const cfg = loadConfig();
     const integrations = getIntegrationStatus(cfg);
 
-    const settings = conn.db
+    const [settings] = await conn.db
       .select()
       .from(platformSettings)
       .where(eq(platformSettings.id, 'default'))
-      .get();
+      .limit(1);
 
-    const plans = conn.db
+    const planRows = await conn.db
       .select()
       .from(subscriptionPlans)
       .where(eq(subscriptionPlans.isActive, true))
-      .orderBy(asc(subscriptionPlans.sortOrder))
-      .all()
-      .map((p) => {
-        let features: string[] = [];
-        try {
-          features = JSON.parse(p.featuresJson) as string[];
-        } catch {
-          features = [];
-        }
-        return {
-          id: p.id,
-          slug: p.slug,
-          name: p.name,
-          tagline: p.tagline,
-          priceMonthlyCents: p.priceMonthlyCents,
-          currency: p.currency,
-          maxImportedIdsPerMonth: p.maxImportedIdsPerMonth,
-          maxCampaignsPerMonth: p.maxCampaignsPerMonth,
-          maxCampaignSize: p.maxCampaignSize,
-          maxChannelLookupsPerDay: p.maxChannelLookupsPerDay,
-          features,
-        };
-      });
+      .orderBy(asc(subscriptionPlans.sortOrder));
+
+    const plans = planRows.map((p) => {
+      let features: string[] = [];
+      try {
+        features = JSON.parse(p.featuresJson) as string[];
+      } catch {
+        features = [];
+      }
+      return {
+        id: p.id,
+        slug: p.slug,
+        name: p.name,
+        tagline: p.tagline,
+        priceMonthlyCents: p.priceMonthlyCents,
+        currency: p.currency,
+        maxImportedIdsPerMonth: p.maxImportedIdsPerMonth,
+        maxCampaignsPerMonth: p.maxCampaignsPerMonth,
+        maxCampaignSize: p.maxCampaignSize,
+        maxChannelLookupsPerDay: p.maxChannelLookupsPerDay,
+        features,
+      };
+    });
 
     res.json({
       platformName: settings?.platformName || 'TeleBridge',

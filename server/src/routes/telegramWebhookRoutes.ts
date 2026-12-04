@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { generateId, getDatabase } from '../database/index.ts';
 import {
   invitationCampaigns,
+  invitationEvents,
   joinRequests,
   telegramCommunities,
 } from '../database/schema.ts';
@@ -46,9 +47,9 @@ interface TelegramWebhookUpdate {
 export function createTelegramWebhookRouter(): Router {
   const router = Router();
 
-  router.post('/telegram/webhook', (req, res) => {
-    const conn = getDatabase();
-    const { webhookSecret } = resolveTelegramCredentials(conn);
+  router.post('/telegram/webhook', async (req, res) => {
+    const conn = await getDatabase();
+    const { webhookSecret } = await resolveTelegramCredentials(conn);
 
     if (!webhookSecret) {
       res.status(503).json({ error: 'Telegram webhook secret is not configured.' });
@@ -71,57 +72,51 @@ export function createTelegramWebhookRouter(): Router {
       if (update.chat_join_request) {
         const jr = update.chat_join_request;
         const chatIdStr = String(jr.chat.id);
-        const community = conn.db
+        const [community] = await conn.db
           .select()
           .from(telegramCommunities)
           .where(eq(telegramCommunities.telegramChatId, chatIdStr))
-          .get();
+          .limit(1);
 
         if (community) {
           let matchedCampaignId: string | null = null;
           if (jr.invite_link?.invite_link) {
-            const eventRow = conn.sqlite
-              .prepare(
-                'SELECT campaign_id FROM invitation_events WHERE invite_link = ? LIMIT 1',
-              )
-              .get(jr.invite_link.invite_link) as
-              | { campaign_id: string }
-              | undefined;
+            const [eventRow] = await conn.db
+              .select({ campaignId: invitationEvents.campaignId })
+              .from(invitationEvents)
+              .where(eq(invitationEvents.inviteLink, jr.invite_link.invite_link))
+              .limit(1);
             if (eventRow) {
-              matchedCampaignId = eventRow.campaign_id;
+              matchedCampaignId = eventRow.campaignId;
             }
           }
 
-          conn.sqlite.transaction(() => {
-            conn.db
-              .insert(joinRequests)
-              .values({
-                id: generateId('jr'),
-                campaignId: matchedCampaignId,
-                communityId: community.id,
-                telegramUserId: String(jr.from.id),
-                username: jr.from.username ? `@${jr.from.username}` : null,
-                firstName: jr.from.first_name ?? null,
-                lastName: jr.from.last_name ?? null,
-                inviteLink: jr.invite_link?.invite_link ?? null,
-                status: 'pending',
-                requestedAt: jr.date * 1000,
-                createdAt: now,
-              })
-              .run();
+          await conn.db.transaction(async (tx) => {
+            await tx.insert(joinRequests).values({
+              id: generateId('jr'),
+              campaignId: matchedCampaignId,
+              communityId: community.id,
+              telegramUserId: String(jr.from.id),
+              username: jr.from.username ? `@${jr.from.username}` : null,
+              firstName: jr.from.first_name ?? null,
+              lastName: jr.from.last_name ?? null,
+              inviteLink: jr.invite_link?.invite_link ?? null,
+              status: 'pending',
+              requestedAt: jr.date * 1000,
+              createdAt: now,
+            });
 
             if (matchedCampaignId) {
-              conn.db
+              await tx
                 .update(invitationCampaigns)
                 .set({
                   joinRequestsReceived: sql`${invitationCampaigns.joinRequestsReceived} + 1`,
                   linksDelivered: sql`${invitationCampaigns.linksDelivered} + 1`,
                   updatedAt: now,
                 })
-                .where(eq(invitationCampaigns.id, matchedCampaignId))
-                .run();
+                .where(eq(invitationCampaigns.id, matchedCampaignId));
             }
-          })();
+          });
         }
       }
 

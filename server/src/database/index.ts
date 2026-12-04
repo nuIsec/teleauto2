@@ -1,37 +1,113 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import Database from 'better-sqlite3';
+import mysql from 'mysql2/promise';
 import { eq } from 'drizzle-orm';
-import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { drizzle, type MySql2Database } from 'drizzle-orm/mysql2';
 import * as schema from './schema.ts';
-import { loadConfig } from '../config/env.ts';
+import { loadConfig, type AppConfig } from '../config/env.ts';
+import {
+  createSqliteMysqlShimPool,
+  splitSqlStatements,
+  type MysqlLikePool,
+} from './sqliteMysqlShim.ts';
 
-export type AppDb = BetterSQLite3Database<typeof schema>;
+export type AppDb = MySql2Database<typeof schema>;
 
 export interface DatabaseConnection {
-  sqlite: Database.Database;
+  driver: 'mysql' | 'local-fallback';
   db: AppDb;
-  dbPath: string;
+  pool: mysql.Pool | MysqlLikePool;
+  executeRaw(sql: string, params?: unknown[]): Promise<unknown>;
+  close(): Promise<void>;
 }
 
-let cachedConnection: DatabaseConnection | null = null;
+let cachedPromise: Promise<DatabaseConnection> | null = null;
+let cachedConn: DatabaseConnection | null = null;
+let testFallbackPathOverride: string | null = null;
 
-export function createDatabaseConnection(dbPath: string): DatabaseConnection {
-  if (dbPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+export function getAffectedRows(result: unknown): number {
+  if (Array.isArray(result) && result[0] && typeof result[0] === 'object') {
+    const header = result[0] as { affectedRows?: number };
+    return Number(header.affectedRows ?? 0);
+  }
+  if (result && typeof result === 'object') {
+    const header = result as { affectedRows?: number; changes?: number };
+    return Number(header.affectedRows ?? header.changes ?? 0);
+  }
+  return 0;
+}
+
+export function buildMysqlPoolConfig(cfg: AppConfig): mysql.PoolOptions {
+  return {
+    host: cfg.databaseHost,
+    port: cfg.databasePort,
+    user: cfg.databaseUser,
+    database: cfg.databaseName,
+    password: cfg.databasePassword,
+    waitForConnections: true,
+    connectionLimit: 10,
+    queueLimit: 0,
+    connectTimeout: 10000,
+    charset: 'utf8mb4',
+  };
+}
+
+export function createDatabaseConnection(options?: {
+  fallbackPath?: string;
+  forceLocalFallback?: boolean;
+}): DatabaseConnection {
+  const cfg = loadConfig();
+
+  if (!options?.forceLocalFallback && cfg.hasMysqlConfig) {
+    const pool = mysql.createPool(buildMysqlPoolConfig(cfg));
+    const db = drizzle(pool, { schema, mode: 'default' });
+    return {
+      driver: 'mysql',
+      db,
+      pool,
+      async executeRaw(sqlText: string, params: unknown[] = []) {
+        const [rows] = await pool.query(sqlText, params);
+        return rows;
+      },
+      async close() {
+        await pool.end();
+      },
+    };
   }
 
-  const sqlite = new Database(dbPath);
-  sqlite.pragma('journal_mode = WAL');
-  sqlite.pragma('foreign_keys = ON');
-  sqlite.pragma('busy_timeout = 5000');
-
-  const db = drizzle(sqlite, { schema });
-  return { sqlite, db, dbPath };
+  const localPath =
+    options?.fallbackPath ||
+    testFallbackPathOverride ||
+    path.resolve(process.cwd(), 'data/local-fallback.db');
+  const shimPool = createSqliteMysqlShimPool(localPath);
+  const db = drizzle(shimPool as unknown as mysql.Pool, {
+    schema,
+    mode: 'default',
+  });
+  return {
+    driver: 'local-fallback',
+    db,
+    pool: shimPool,
+    async executeRaw(sqlText: string, params: unknown[] = []) {
+      const [rows] = await shimPool.query(sqlText, params);
+      return rows;
+    },
+    async close() {
+      await shimPool.end();
+    },
+  };
 }
 
-export function runMigrations(conn: DatabaseConnection): void {
+function isIgnorableMysqlIndexError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const anyErr = err as { errno?: number; code?: string; message?: string };
+  if (anyErr.errno === 1061 || anyErr.code === 'ER_DUP_KEYNAME') return true;
+  if (anyErr.errno === 1050 || anyErr.code === 'ER_TABLE_EXISTS_ERROR') return true;
+  return Boolean(anyErr.message && /Duplicate key name|already exists/i.test(anyErr.message));
+}
+
+export async function runMigrations(conn: DatabaseConnection): Promise<void> {
   const migrationsDir = path.resolve(
     process.cwd(),
     'server/src/database/migrations',
@@ -41,38 +117,48 @@ export function runMigrations(conn: DatabaseConnection): void {
     .filter((f) => f.endsWith('.sql'))
     .sort();
 
-  conn.sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS "__migrations" (
-      "id" TEXT PRIMARY KEY NOT NULL,
-      "applied_at" INTEGER NOT NULL
-    );
+  await conn.executeRaw(`
+    CREATE TABLE IF NOT EXISTS \`__migrations\` (
+      \`id\` VARCHAR(191) PRIMARY KEY NOT NULL,
+      \`applied_at\` BIGINT NOT NULL
+    )
   `);
 
-  const appliedStmt = conn.sqlite.prepare(
-    'SELECT id FROM "__migrations" WHERE id = ?',
-  );
-  const markStmt = conn.sqlite.prepare(
-    'INSERT INTO "__migrations" (id, applied_at) VALUES (?, ?)',
-  );
-
   for (const file of files) {
-    const existing = appliedStmt.get(file);
-    if (existing) continue;
+    const existingRows = (await conn.executeRaw(
+      'SELECT `id` FROM `__migrations` WHERE `id` = ?',
+      [file],
+    )) as Array<{ id: string }>;
+    if (Array.isArray(existingRows) && existingRows.length > 0) continue;
 
-    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
-    const applyTx = conn.sqlite.transaction(() => {
-      conn.sqlite.exec(sql);
-      markStmt.run(file, Date.now());
-    });
-    applyTx();
+    const sqlScript = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    if (conn.driver === 'local-fallback') {
+      (conn.pool as MysqlLikePool).execScript(sqlScript);
+    } else {
+      const statements = splitSqlStatements(sqlScript);
+      for (const stmt of statements) {
+        try {
+          await conn.executeRaw(stmt);
+        } catch (err) {
+          if (!isIgnorableMysqlIndexError(err)) {
+            throw err;
+          }
+        }
+      }
+    }
+
+    await conn.executeRaw(
+      'INSERT INTO `__migrations` (`id`, `applied_at`) VALUES (?, ?)',
+      [file, Date.now()],
+    );
   }
 }
 
-export function seedInitialData(conn: DatabaseConnection): void {
+export async function seedInitialData(conn: DatabaseConnection): Promise<void> {
   const now = Date.now();
   const { db } = conn;
 
-  const existingPlans = db.select().from(schema.subscriptionPlans).all();
+  const existingPlans = await db.select().from(schema.subscriptionPlans);
   if (existingPlans.length === 0) {
     const defaultPlans = [
       {
@@ -164,7 +250,7 @@ export function seedInitialData(conn: DatabaseConnection): void {
         updatedAt: now,
       },
     ];
-    db.insert(schema.subscriptionPlans).values(defaultPlans).run();
+    await db.insert(schema.subscriptionPlans).values(defaultPlans);
   } else {
     const planUpgrades: Array<{ id: string; features: string[] }> = [
       {
@@ -203,10 +289,10 @@ export function seedInitialData(conn: DatabaseConnection): void {
           row.featuresJson,
         )
       ) {
-        db.update(schema.subscriptionPlans)
+        await db
+          .update(schema.subscriptionPlans)
           .set({ featuresJson: JSON.stringify(target.features), updatedAt: now })
-          .where(eq(schema.subscriptionPlans.id, row.id))
-          .run();
+          .where(eq(schema.subscriptionPlans.id, row.id));
       }
     }
   }
@@ -216,50 +302,68 @@ export function seedInitialData(conn: DatabaseConnection): void {
   const cleanDefaultSubheadline =
     'Inspect public channels, validate and export clean numeric member lists, and coordinate opt-in invitation links with join-request approvals.';
 
-  const existingPlatform = db.select().from(schema.platformSettings).all();
+  const existingPlatform = await db.select().from(schema.platformSettings);
   if (existingPlatform.length === 0) {
-    db.insert(schema.platformSettings)
-      .values({
-        id: 'default',
-        platformName: 'TeleBridge',
-        logoUrl: '',
-        faviconUrl: '',
-        heroHeadline: 'Structured Telegram community operations without guesswork',
-        heroSubheadline: cleanDefaultSubheadline,
-        maintenanceMode: false,
-        allowRegistrations: true,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(schema.platformSettings).values({
+      id: 'default',
+      platformName: 'TeleBridge',
+      logoUrl: '',
+      faviconUrl: '',
+      heroHeadline: 'Structured Telegram community operations without guesswork',
+      heroSubheadline: cleanDefaultSubheadline,
+      maintenanceMode: false,
+      allowRegistrations: true,
+      updatedAt: now,
+    });
   } else if (existingPlatform[0]?.heroSubheadline === oldDefaultSubheadline) {
-    db.update(schema.platformSettings)
-      .set({ heroSubheadline: cleanDefaultSubheadline, updatedAt: now })
-      .run();
+    await db
+      .update(schema.platformSettings)
+      .set({ heroSubheadline: cleanDefaultSubheadline, updatedAt: now });
   }
 
-  const existingAdminSettings = db.select().from(schema.adminSettings).all();
+  const existingAdminSettings = await db.select().from(schema.adminSettings);
   if (existingAdminSettings.length === 0) {
-    db.insert(schema.adminSettings)
-      .values({
-        id: 'default',
-        adminEmail: process.env.ADMIN_EMAIL?.trim().toLowerCase() || '',
-        maxFailedAttemptsBeforeBlock: 4,
-        magicLinkTtlMinutes: 10,
-        sessionTtlDays: 7,
-        updatedAt: now,
-      })
-      .run();
+    await db.insert(schema.adminSettings).values({
+      id: 'default',
+      adminEmail: process.env.ADMIN_EMAIL?.trim().toLowerCase() || '',
+      maxFailedAttemptsBeforeBlock: 4,
+      magicLinkTtlMinutes: 10,
+      sessionTtlDays: 7,
+      updatedAt: now,
+    });
   }
 }
 
-export function getDatabase(): DatabaseConnection {
-  if (!cachedConnection) {
-    const cfg = loadConfig();
-    cachedConnection = createDatabaseConnection(cfg.databasePath);
-    runMigrations(cachedConnection);
-    seedInitialData(cachedConnection);
+export async function getDatabase(): Promise<DatabaseConnection> {
+  if (cachedConn) {
+    return cachedConn;
   }
-  return cachedConnection;
+  if (!cachedPromise) {
+    cachedPromise = (async () => {
+      const conn = createDatabaseConnection();
+      await runMigrations(conn);
+      await seedInitialData(conn);
+      cachedConn = conn;
+      return conn;
+    })().catch((err) => {
+      cachedPromise = null;
+      throw err;
+    });
+  }
+  return cachedPromise;
+}
+
+export async function resetDatabaseCacheForTests(options?: {
+  fallbackPath?: string | null;
+}): Promise<void> {
+  if (cachedConn) {
+    await cachedConn.close();
+  }
+  cachedConn = null;
+  cachedPromise = null;
+  if (options && 'fallbackPath' in options) {
+    testFallbackPathOverride = options.fallbackPath ?? null;
+  }
 }
 
 export function generateId(prefix: string): string {
