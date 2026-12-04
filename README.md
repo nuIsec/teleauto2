@@ -1,18 +1,20 @@
 # TeleBridge — Telegram Community Management Platform
 
-Production-oriented Telegram community management SaaS platform built with Node.js, Express, Next.js, TypeScript, Tailwind CSS v4, and MySQL (Drizzle ORM).
+Production-oriented Telegram community management SaaS platform built with Node.js, Express 5, Next.js 15 App Router, TypeScript, Tailwind CSS v4, and MySQL / Drizzle ORM.
 
 ## Architecture Overview
 
-- **Unified Runtime (`server.ts`)**: Express 5 REST API server + security middleware + database-backed background campaign worker + Next.js App Router frontend.
-- **Database (`server/src/database/`)**: MySQL via `mysql2` connection pooling and Drizzle ORM (`drizzle-orm/mysql2`), foreign keys, indexes, and automatic migrations (`DATABASE_HOST`, `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD`). When MySQL credentials are omitted in local preview/test environments, an embedded local fallback adapter is used automatically.
+- **Unified Runtime (`server.ts`)**: Express 5 REST API server + security middleware + database-backed background workers (`CampaignWorker` & `RetrievalWorker`) + Next.js App Router frontend.
+- **Database (`server/src/database/`)**: MySQL via `mysql2` connection pooling and Drizzle ORM (`drizzle-orm/mysql2`), foreign keys, indexes, and automatic versioned SQL migrations (`0001_init.sql`, `0002_telegram_mtproto.sql`, `0003_telegram_architecture.sql`) configured with separated credentials (`DATABASE_HOST`, `DATABASE_USER`, `DATABASE_NAME`, `DATABASE_PASSWORD`, optional `DATABASE_PORT`). When MySQL variables are unset in local test/preview environments, a SQLite-compatible fallback adapter executes automatically.
 - **Authentication**:
   - Public users sign in via official Google OAuth 2.0 (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL`).
   - Hidden administrator access at `/login-admin` using `ADMIN_EMAIL` and single-use SHA-256 hashed magic links dispatched via SMTP, with persistent IP blocking after 4 consecutive invalid attempts.
-- **Telegram Integrations (Independent Services)**:
-  - **Bot API (`server/src/integrations/telegram.ts`)**: Official Telegram Bot API (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`) for public channel metadata inspection, opt-in invite link creation (`creates_join_request`), join-request approvals/declines, and verified webhooks.
-  - **MTProto API (`server/src/integrations/telegramMtproto.ts` + `server/src/services/mtprotoSessionService.ts`)**: Separate user-account client using `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` (read exclusively from environment variables), explicit two-step official authorization, configurable connection timeouts, duplicate-init locking, and AES-256-GCM encrypted sessions (`telegram_accounts`). See [docs/TELEGRAM_INTEGRATION.md](docs/TELEGRAM_INTEGRATION.md) for full details.
-- **CSV Pipeline (`server/src/utils/csv.ts`)**: Validates numeric Telegram IDs, blocks CSV formula injection, deduplicates, and streams UTF-8 `ids.csv` directly to the browser without writing temporary files.
+- **Decoupled Telegram Layer**:
+  - **Bot API (`server/src/integrations/telegram/botApiClient.ts`)**: Official Telegram Bot API (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`) for community metadata (`getChat`, `getChatMemberCount`, `getChatMember`, `getChatAdministrators`), opt-in invite link creation, join-request review, and webhook ingestion.
+  - **MTProto API (`server/src/integrations/telegram/mtprotoClient.ts`)**: User-authorized GramJS integration (`TELEGRAM_API_ID`, `TELEGRAM_API_HASH`) for explicit phone verification, account connection health, community visibility checks (`GetFullChannel` / `GetFullChat`), and documented paginated retrieval (`channels.GetParticipants`) strictly respecting Telegram visibility permissions.
+  - **Domain Services & Repositories (`server/src/services/telegram/`, `server/src/repositories/`)**: Entity resolution, visibility classification, 64-bit string ID precision (`telegramId.ts`), participant normalization & deduplication, persistent checkpointed retrieval jobs (`RetrievalWorker`), and streaming CSV exports.
+  - **Full Architecture Reference**: See [docs/TELEGRAM_INTEGRATION.md](docs/TELEGRAM_INTEGRATION.md).
+- **CSV Pipeline (`server/src/utils/csv.ts`)**: Validates exact 64-bit numeric Telegram IDs, escapes RFC-4180 quotes/commas, supports UTF-8 Unicode metadata (`participants.csv`) and strict ID-only lines (`ids.csv`), neutralizes CSV formula injection, deduplicates, and streams exports directly without temporary disk files.
 
 ## Local Setup
 
@@ -51,7 +53,7 @@ Production-oriented Telegram community management SaaS platform built with Node.
    npm run build
    ```
 5. **MySQL Database**:
-   Create a MySQL database in AlwaysData (**Databases -> MySQL**) and configure `DATABASE_HOST` (for example `mysql-<account>.alwaysdata.net`), `DATABASE_USER`, `DATABASE_NAME`, and `DATABASE_PASSWORD`. Migrations run automatically at startup.
+   Create a MySQL database in AlwaysData (**Databases -> MySQL**) and configure `DATABASE_HOST` (for example `mysql-<account>.alwaysdata.net`), `DATABASE_USER`, `DATABASE_NAME`, and `DATABASE_PASSWORD`. Versioned migrations (`0001` through `0003`) run automatically at startup or via `npm run db:migrate`.
 6. **Environment Variables** (AlwaysData Environment tab):
    - `NODE_ENV=production`
    - `TRUST_PROXY=1`
@@ -60,6 +62,7 @@ Production-oriented Telegram community management SaaS platform built with Node.
    - `DATABASE_USER=<mysql-username>`
    - `DATABASE_NAME=<mysql-database-name>`
    - `DATABASE_PASSWORD=<mysql-password>`
+   - `DATABASE_PORT=3306`
    - `SESSION_SECRET=<64-hex-random-secret>`
    - `ENCRYPTION_KEY=<64-hex-random-secret>`
    - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL=https://your-domain.alwaysdata.net/api/auth/google/callback`

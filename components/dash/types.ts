@@ -37,6 +37,36 @@ export interface UserUsage {
   channelLookupsToday: number;
 }
 
+export interface TelegramAccountSummary {
+  id: string;
+  userId: string;
+  accountStatus: 'active' | 'revoked' | 'expired' | 'disconnected';
+  connectionStatus:
+    | 'connected'
+    | 'disconnected'
+    | 'rate_limited'
+    | 'revoked'
+    | 'expired'
+    | 'error';
+  telegramUserId: string | null;
+  telegramUsername: string | null;
+  telegramFirstName: string | null;
+  lastConnectedAt: number | null;
+  lastValidationAt: number | null;
+  lastError: string | null;
+  revokedAt: number | null;
+  revokedReason: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CommunityParticipantCounts {
+  availableAdminRecords: number;
+  availableParticipantRecords: number;
+  totalUniqueRetrievedRecords: number;
+  exportableRecords: number;
+}
+
 export interface CommunityInfo {
   id: string;
   telegramChatId: string;
@@ -49,12 +79,76 @@ export interface CommunityInfo {
   photoUrl: string | null;
   botIsAdmin: boolean;
   canInviteUsers: boolean;
+  accessStatus?: 'accessible' | 'limited' | 'restricted' | 'inaccessible' | 'unsupported';
+  participantVisibility?:
+    | 'visible'
+    | 'admins_only'
+    | 'hidden'
+    | 'restricted'
+    | 'public_participants'
+    | 'hidden_by_community'
+    | 'unavailable_for_channels'
+    | 'unknown';
+  dataSource?: 'bot_api' | 'mtproto' | 'combined';
+  restrictions?: string[];
+  inspectedAt?: string;
+  counts?: CommunityParticipantCounts;
   administrators?: Array<{
     id: string;
     username: string | null;
     firstName: string;
     status: string;
   }> | null;
+}
+
+export interface ParticipantRecordItem {
+  id: string;
+  telegramUserId: string;
+  username: string | null;
+  firstName: string | null;
+  role: 'creator' | 'administrator' | 'member';
+  retrievalSource: 'bot_api' | 'mtproto';
+  isExportable: boolean;
+  retrievedAt: string;
+}
+
+export interface RetrievalJobStatusDto {
+  jobId: string;
+  communityId: string;
+  mode: 'admins' | 'participants';
+  status:
+    | 'queued'
+    | 'running'
+    | 'completed'
+    | 'partial'
+    | 'restricted'
+    | 'failed'
+    | 'cancelled';
+  reportedMemberCount: number | null;
+  recordsReturned: number;
+  uniqueRecordsProcessed: number;
+  duplicateRecords: number;
+  invalidRecords: number;
+  exportableRecords: number;
+  startedAt: string | null;
+  completedAt: string | null;
+  errorCode: string | null;
+  lastError: string | null;
+  completionReason: string | null;
+  floodWaitUntil: string | null;
+}
+
+export interface ExportLogItem {
+  id: string;
+  communityId: string | null;
+  jobId: string | null;
+  exportType: string;
+  selectedCount: number;
+  exportedCount: number;
+  duplicateCount: number;
+  invalidCount: number;
+  status: string;
+  createdAt: number;
 }
 
 export interface ImportedFileSummary {

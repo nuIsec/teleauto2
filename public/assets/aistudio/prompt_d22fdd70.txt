@@ -1,0 +1,950 @@
+TELEBRIDGE — MASTER PROJECT REFACTORING & DEVELOPMENT PROMPT
+
+Complete Telegram Integration Upgrade, Bug Fixing, Architecture Optimization & Production-Ready Implementation
+
+YOUR ROLE
+
+Act as a Senior Full-Stack Engineer, Node.js Architect, TypeScript Specialist, Telegram MTProto Developer, Database Engineer, UI/UX Designer, and Application Security Specialist.
+
+You are working inside Google AI Studio with the complete existing TeleBridge project source code provided in the available project files.
+
+Your responsibility is to understand the existing application, identify its actual technical problems, and IMPLEMENT a significantly improved version of the project.
+
+This is an implementation task, not a theoretical consultation.
+
+You must work with the existing project files and produce actual code changes.
+
+Do not stop after explaining what should be changed. Do not return only recommendations, pseudocode, or architecture diagrams.
+
+---
+
+1. PROJECT IDENTITY AND EXISTING TECHNOLOGY
+
+Project name: TeleBridge
+
+Existing project technologies include:
+
+- Node.js
+- TypeScript
+- Next.js
+- React
+- Express 5
+- Drizzle ORM
+- SQLite/MySQL compatibility layer
+- Telegram Bot API
+- Telegram MTProto
+- GramJS ("telegram" package)
+- Database migrations
+- Background jobs
+- Admin dashboard
+- User dashboard
+- Telegram account authentication
+- Community inspection
+- CSV export
+
+Existing important source files include:
+
+server/src/integrations/telegram.ts
+server/src/integrations/telegramMtproto.ts
+server/src/services/mtprotoSessionService.ts
+server/src/routes/mtprotoRoutes.ts
+server/src/routes/userRoutes.ts
+server/src/database/schema.ts
+server/src/database/index.ts
+server/src/utils/csv.ts
+server/src/middleware/security.ts
+server/src/config/env.ts
+
+components/dash/ChannelInspectorSection.tsx
+components/dash/MtprotoAccountSection.tsx
+components/dash/UserDashboardApp.tsx
+components/dash/AddMembersSection.tsx
+
+lib/api.ts
+docs/TELEGRAM_INTEGRATION.md
+
+Inspect the actual files before making assumptions. The existing file list is not necessarily exhaustive.
+
+Preserve the existing application identity, branding, design direction, working features, and technology stack unless a change is technically necessary.
+
+---
+
+2. IMPORTANT EXECUTION INSTRUCTIONS FOR GOOGLE AI STUDIO
+
+You must operate within the capabilities of the current Google AI Studio project workspace.
+
+Follow these rules:
+
+1. Read the available project files directly.
+2. Understand existing dependencies and application architecture.
+3. Modify existing files when necessary.
+4. Create new files when genuinely required.
+5. Generate complete, usable source code.
+6. Preserve unrelated functionality.
+7. Keep frontend and backend contracts consistent.
+8. Do not replace the entire application with a new generic template.
+9. Do not leave critical functions as TODO comments.
+10. Do not provide placeholder implementations for essential features.
+11. Do not claim that code has been tested unless the available environment actually executed the tests.
+12. Do not invent successful API responses.
+13. Never expose secrets or authentication sessions.
+14. If an operation is unavailable in the current workspace, explain the limitation and provide the exact source changes needed instead of pretending it was completed.
+
+Your priority is to deliver working project files, not merely describe a solution.
+
+If the project workspace supports direct file editing, apply changes directly.
+
+If it supports downloadable project artifacts, make the completed project available as a downloadable artifact.
+
+If the response or workspace has file-size limitations, process the project in logical groups and preserve consistency across all modified files.
+
+---
+
+3. ORIGINAL PROJECT FINDINGS THAT MUST BE ADDRESSED
+
+The previous technical inspection identified several important architectural problems.
+
+3.1 Bot API and MTProto are separate integrations
+
+The existing Bot API integration is located in:
+
+"server/src/integrations/telegram.ts"
+
+Its community inspection implementation uses methods such as:
+
+- "getChat"
+- "getChatMemberCount"
+- "getChatMember"
+- "getChatAdministrators"
+
+These provide community metadata, reported member counts, bot permissions, and administrator information.
+
+They do not provide a general method for retrieving every channel subscriber or group participant.
+
+The MTProto integration is located in:
+
+"server/src/integrations/telegramMtproto.ts"
+
+It uses GramJS.
+
+The inspected implementation primarily handles:
+
+- Phone-number authentication.
+- Login-code verification.
+- Session creation.
+- Session restoration.
+- Session validation.
+- Account information.
+- Session disconnection.
+
+The existing implementation does not currently contain a complete community participant retrieval service.
+
+Required solution
+
+Maintain a clean separation between:
+
+- Bot API operations.
+- MTProto account operations.
+- Community inspection.
+- Authorized participant retrieval.
+- Participant normalization.
+- Database persistence.
+- CSV export.
+
+Do not mix transport logic, frontend logic, and export logic.
+
+---
+
+4. REBUILD THE TELEGRAM INTEGRATION ARCHITECTURE
+
+Improve the existing architecture without unnecessarily duplicating services.
+
+Suggested organization:
+
+server/src/
+├── integrations/
+│   └── telegram/
+│       ├── botApiClient.ts
+│       ├── mtprotoClient.ts
+│       ├── telegramEntityResolver.ts
+│       └── telegramErrors.ts
+│
+├── services/
+│   └── telegram/
+│       ├── communityInspectionService.ts
+│       ├── participantRetrievalService.ts
+│       ├── participantNormalizationService.ts
+│       ├── telegramAccountService.ts
+│       ├── telegramSessionService.ts
+│       └── retrievalJobService.ts
+│
+├── repositories/
+│   ├── telegramAccountRepository.ts
+│   ├── communityRepository.ts
+│   ├── participantRepository.ts
+│   └── retrievalJobRepository.ts
+│
+├── routes/
+│   ├── telegramRoutes.ts
+│   ├── mtprotoRoutes.ts
+│   └── userRoutes.ts
+│
+├── utils/
+│   ├── csv.ts
+│   ├── telegramId.ts
+│   ├── logger.ts
+│   └── errors.ts
+│
+└── tests/
+    └── telegram/
+
+This is a suggested architecture. Adapt it to the existing project and avoid creating redundant modules.
+
+---
+
+5. ADVANCED COMMUNITY INSPECTION
+
+Improve the existing Channel Inspector.
+
+Users should be able to enter a public Telegram username or supported public link.
+
+Return accurate structured community information:
+
+- Community title.
+- Username.
+- Description.
+- Entity type.
+- Telegram Chat ID.
+- Reported member count.
+- Community accessibility.
+- Account access status.
+- Bot permissions.
+- Administrator information when authorized.
+- Participant visibility status when available.
+- Inspection timestamp.
+- Data source.
+- Relevant restrictions.
+
+Support correct classification of:
+
+- Channels.
+- Basic groups.
+- Supergroups.
+- Invalid usernames.
+- Unsupported entities.
+- Private or inaccessible entities.
+- Restricted entities.
+
+Never assume that the reported member count represents accessible participant records.
+
+Use precise, user-friendly error messages.
+
+---
+
+6. AUTHORIZED PARTICIPANT RETRIEVAL
+
+Create a dedicated participant retrieval service.
+
+It must only retrieve participant information that Telegram officially makes accessible to the authenticated account.
+
+Respect:
+
+- Telegram permissions.
+- Account privileges.
+- Participant visibility.
+- Hidden-member restrictions.
+- Telegram API limitations.
+- FloodWait.
+- Privacy settings.
+
+The retrieval pipeline must:
+
+1. Resolve the Telegram entity.
+2. Validate the authenticated account.
+3. Determine whether the requested information is accessible.
+4. Use officially supported Telegram API operations.
+5. Process only actual returned records.
+6. Normalize records.
+7. Deduplicate records.
+8. Preserve exact Telegram IDs.
+9. Store authorized results when appropriate.
+10. Return accurate completion information.
+
+Do not implement privacy bypasses, participant enumeration, search-based harvesting, account rotation, or methods designed to evade Telegram restrictions.
+
+Pagination
+
+Implement documented pagination only when the API supports it.
+
+Requirements:
+
+- Correct continuation parameters.
+- Safe batch processing.
+- Duplicate detection.
+- Invalid continuation detection.
+- Reliable termination.
+- Partial-result handling.
+- Safe checkpoints.
+- Recovery from interruptions.
+- FloodWait-aware scheduling.
+- No infinite loops.
+- No fabricated completion states.
+
+Use these completion states:
+
+- Completed.
+- Partially completed.
+- No accessible records.
+- Access denied.
+- Participants hidden.
+- Unsupported operation.
+- Interrupted.
+- Rate limited.
+- Failed.
+
+---
+
+7. TELEGRAM ID PRECISION
+
+Audit the complete application for unsafe numeric conversions.
+
+Telegram identifiers must remain exact.
+
+Use strings as the preferred representation across API boundaries and storage when appropriate.
+
+Requirements:
+
+- Never accidentally round large IDs.
+- Preserve negative chat IDs.
+- Distinguish user IDs from chat IDs.
+- Validate identifier formats.
+- Ensure safe JSON serialization.
+- Ensure database compatibility.
+- Preserve exact values during CSV export.
+
+Create reusable utilities where useful:
+
+- "normalizeTelegramUserId"
+- "normalizeTelegramChatId"
+- "isValidTelegramId"
+- "formatTelegramId"
+
+Add tests for large IDs and negative chat IDs.
+
+---
+
+8. DATABASE IMPROVEMENTS
+
+Audit the existing Drizzle schema and migrations.
+
+Improve data models for:
+
+Telegram Accounts
+
+- Account ID.
+- Owner user ID.
+- Encrypted session reference.
+- Account status.
+- Connection status.
+- Created timestamp.
+- Last validation timestamp.
+- Last error.
+
+Communities
+
+- Community ID.
+- Telegram Chat ID.
+- Username.
+- Title.
+- Entity type.
+- Reported member count.
+- Access status.
+- Last inspection timestamp.
+
+Participant Records
+
+Only persist information that the authenticated account is authorized to access and that is necessary for the application's functionality.
+
+Suggested fields:
+
+- Internal record ID.
+- Telegram user ID as a precision-safe string.
+- Source community ID.
+- Available public information.
+- Retrieval source.
+- Retrieval timestamp.
+
+Retrieval Jobs
+
+- Job ID.
+- Owner user ID.
+- Community ID.
+- Job status.
+- Records returned.
+- Unique records.
+- Duplicate records.
+- Invalid records.
+- Exportable records.
+- Start timestamp.
+- Completion timestamp.
+- Error code.
+- Completion reason.
+
+Requirements:
+
+- Correct indexes.
+- Unique constraints.
+- Foreign keys.
+- Transaction safety.
+- User isolation.
+- Safe migrations.
+- Backward compatibility.
+
+Do not store unnecessary personal information.
+
+---
+
+9. FIX THE EXISTING DASHBOARD COUNTER BUG
+
+The current "ChannelInspectorSection.tsx" calculates available IDs from administrator records when "includeAdmins" is enabled.
+
+The current implementation resembles:
+
+const availableIds = useMemo(() => {
+  if (!community) return [];
+
+  const list: string[] = [];
+
+  if (includeAdmins && community.administrators) {
+    for (const adm of community.administrators) {
+      if (/^\d{5,20}$/.test(adm.id)) {
+        list.push(adm.id);
+      }
+    }
+  }
+
+  return list;
+}, [community, includeAdmins]);
+
+The slider maximum currently falls back to the reported member count:
+
+const maxSliderRecords =
+  availableIds.length > 0
+    ? availableIds.length
+    : community?.memberCount && community.memberCount > 0
+      ? community.memberCount
+      : 1;
+
+However, CSV export uses the actual available IDs:
+
+const limit = processAll
+  ? availableIds.length
+  : Math.min(selectedCount, availableIds.length);
+
+This produces misleading results.
+
+For example, the dashboard can show 133,253 members while only 16 actual exportable administrator records exist.
+
+Required correction
+
+Redesign the counters and export controls.
+
+Display separate metrics:
+
+- Reported Member Count.
+- Available Administrator Records.
+- Available Participant Records.
+- Total Unique Retrieved Records.
+- Records Selected for Export.
+- Records Successfully Exported.
+
+Never use reported member count as the export slider maximum.
+
+Disable export when there are no exportable records.
+
+Ensure every counter comes from real backend data.
+
+---
+
+10. RETRIEVAL JOB SYSTEM
+
+Implement reliable job management for long-running authorized operations.
+
+Suggested interface:
+
+interface RetrievalJobStatus {
+  jobId: string;
+
+  status:
+    | "queued"
+    | "running"
+    | "completed"
+    | "partial"
+    | "restricted"
+    | "failed"
+    | "cancelled";
+
+  reportedMemberCount: number | null;
+
+  recordsReturned: number;
+  uniqueRecordsProcessed: number;
+  duplicateRecords: number;
+  invalidRecords: number;
+  exportableRecords: number;
+
+  startedAt: string | null;
+  completedAt: string | null;
+
+  errorCode: string | null;
+  completionReason: string | null;
+}
+
+Adapt this to existing API conventions.
+
+Requirements:
+
+- Background processing.
+- Real progress reporting.
+- Job cancellation.
+- Checkpoint persistence.
+- Ownership verification.
+- Server restart recovery.
+- Duplicate submission protection.
+- No fabricated percentages.
+- No false completion messages.
+
+Reuse existing background-job infrastructure when suitable.
+
+---
+
+11. CSV EXPORT REENGINEERING
+
+Improve "server/src/utils/csv.ts" and related routes.
+
+Requirements:
+
+- Export only actual available records.
+- Preserve exact Telegram IDs.
+- Prevent floating-point conversion.
+- Prevent CSV injection.
+- Escape commas and quotation marks.
+- Support Unicode.
+- Use consistent UTF-8 encoding.
+- Deduplicate where appropriate.
+- Respect account ownership.
+- Prevent silent record loss.
+- Return accurate statistics.
+
+Include:
+
+- Selected record count.
+- Exported record count.
+- Duplicate records excluded.
+- Invalid records excluded.
+- Export timestamp.
+- Job ID when applicable.
+
+---
+
+12. MTProto ACCOUNT SECURITY
+
+Audit:
+
+- "telegramMtproto.ts"
+- "mtprotoSessionService.ts"
+- "mtprotoRoutes.ts"
+- "env.ts"
+- "crypto.ts"
+
+Improve:
+
+- Session encryption.
+- Secure storage.
+- Account isolation.
+- Authentication lifecycle.
+- Session restoration.
+- Session expiration.
+- Disconnect functionality.
+- Error handling.
+- 2FA handling.
+
+Never:
+
+- Return session strings to the frontend.
+- Log OTP codes.
+- Log session strings.
+- Expose API Hash values.
+- Reuse sessions across users.
+- Store passwords in plaintext.
+
+Use authenticated encryption and a proper secret-management strategy compatible with the existing deployment architecture.
+
+---
+
+13. BACKEND API IMPROVEMENTS
+
+Audit existing Telegram endpoints.
+
+Use consistent API responses.
+
+Suggested structure:
+
+interface ApiResponse<T> {
+  success: boolean;
+
+  data?: T;
+
+  error?: {
+    code: string;
+    message: string;
+    retryable: boolean;
+  };
+
+  requestId: string;
+}
+
+Implement:
+
+- Input validation.
+- Authorization checks.
+- Consistent error handling.
+- Request IDs.
+- Structured logging.
+- Safe error messages.
+- Appropriate HTTP status codes.
+- Request timeouts.
+- FloodWait-aware scheduling.
+- Duplicate-job protection.
+
+Never expose raw internal exceptions or credentials.
+
+---
+
+14. FRONTEND AND UI/UX IMPROVEMENTS
+
+Improve the existing dashboard while preserving its TeleBridge visual identity.
+
+Do not replace the entire UI with a generic dashboard.
+
+Make the interface responsive and professional.
+
+Community Inspector
+
+Display:
+
+- Community identity.
+- Entity type.
+- Reported member count.
+- Chat ID.
+- Access status.
+- Bot permissions.
+- Available data categories.
+- Visibility restrictions.
+- Inspection results.
+
+Participant Data Panel
+
+Clearly separate:
+
+- Administrator records.
+- Other authorized participant records.
+- Unavailable information.
+- Restricted information.
+
+Never suggest that hidden or unavailable information can be extracted.
+
+Retrieval Job Panel
+
+Display:
+
+- Job status.
+- Real progress.
+- Records processed.
+- Unique records.
+- Duplicate records.
+- Invalid records.
+- Completion reason.
+- Telegram restrictions.
+- Last error.
+
+Export Panel
+
+Display actual exportable records only.
+
+Provide:
+
+- CSV export.
+- Accurate counts.
+- Export history.
+- Export status.
+- Clear empty states.
+
+Use:
+
+- Loading skeletons.
+- Empty states.
+- Error states.
+- Success notifications.
+- Accessible controls.
+- Consistent spacing.
+- Mobile-friendly layouts.
+
+---
+
+15. SECURITY AUDIT
+
+Inspect the complete application for:
+
+- Broken authentication.
+- Broken authorization.
+- Cross-user session access.
+- Insecure direct object references.
+- SQL injection.
+- XSS.
+- CSRF.
+- SSRF.
+- Path traversal.
+- CSV injection.
+- Unsafe file handling.
+- Secret leakage.
+- Sensitive logging.
+- Insecure cookies.
+- Missing rate limits.
+- Unsafe background jobs.
+
+Fix confirmed vulnerabilities without weakening existing security protections.
+
+---
+
+16. AUTOMATED TESTING
+
+Add meaningful tests for:
+
+Community Inspection
+
+- Valid public channel.
+- Valid supergroup.
+- Invalid username.
+- Inaccessible entity.
+- Restricted entity.
+- Missing permissions.
+
+Participant Retrieval
+
+- Accessible records.
+- Empty response.
+- Partial response.
+- Hidden participants.
+- Permission denied.
+- FloodWait.
+- Network failure.
+- Interrupted job.
+- Duplicate records.
+- Invalid IDs.
+- Pagination termination.
+
+Telegram IDs
+
+- Large numeric IDs.
+- Negative chat IDs.
+- String preservation.
+- Invalid identifiers.
+- JSON serialization.
+
+CSV
+
+- Empty export.
+- Single record.
+- Large exports.
+- Duplicate records.
+- Unicode.
+- Quotes and commas.
+- CSV injection.
+- Exact ID preservation.
+
+Sessions
+
+- Valid session.
+- Expired session.
+- Invalid session.
+- Cross-user access.
+- Secure disconnection.
+
+Use mocked Telegram API responses and synthetic test data.
+
+Do not use real private user records in tests.
+
+---
+
+17. PERFORMANCE AND RELIABILITY
+
+Improve:
+
+- Database query efficiency.
+- Indexing.
+- Bounded concurrency.
+- Memory-efficient processing.
+- Streaming CSV for large exports.
+- Background processing.
+- Safe retries.
+- Checkpoint recovery.
+- Transaction safety.
+- Graceful shutdown.
+
+Respect Telegram rate limits and FloodWait instructions.
+
+Never retry restricted operations indefinitely.
+
+---
+
+18. DOCUMENTATION
+
+Update the existing documentation.
+
+Files include:
+
+- "README.md"
+- "docs/TELEGRAM_INTEGRATION.md"
+
+Document:
+
+- Bot API capabilities.
+- MTProto capabilities.
+- Authentication requirements.
+- Data visibility restrictions.
+- Participant retrieval behavior.
+- Pagination behavior.
+- Partial completion.
+- Error handling.
+- CSV export.
+- Environment variables.
+- Database migrations.
+- Deployment requirements.
+
+Clearly explain why reported member counts may differ from accessible participant records.
+
+---
+
+19. REQUIRED IMPLEMENTATION PROCESS
+
+Perform the work in the following order.
+
+Phase 1 — Inspect
+
+Read all relevant files and understand the actual implementation.
+
+Identify confirmed problems and missing functionality.
+
+Phase 2 — Design
+
+Determine the minimum necessary architectural changes.
+
+Check dependencies, database compatibility, and frontend/backend contracts.
+
+Phase 3 — Implement
+
+Make actual source-code changes.
+
+Create missing modules when necessary.
+
+Update existing modules.
+
+Implement the corrected logic.
+
+Do not stop at a proposal.
+
+Phase 4 — Validate
+
+Use available project tools to run:
+
+- TypeScript checks.
+- ESLint.
+- Existing tests.
+- New tests.
+- Production build.
+- Database migration checks.
+
+If a command cannot be executed in the current environment, state that explicitly.
+
+Never invent successful test results.
+
+Phase 5 — Review
+
+Review all modified files.
+
+Check for:
+
+- Missing imports.
+- Incorrect types.
+- Broken API contracts.
+- Unsafe numeric conversions.
+- Exposed credentials.
+- Incorrect counters.
+- Incorrect completion states.
+- Missing database migrations.
+- Regressions in unrelated features.
+
+Phase 6 — Deliver
+
+Provide the actual modified project files or a complete updated project artifact, depending on the capabilities of the current Google AI Studio workspace.
+
+If the workspace cannot export an entire project, provide the complete contents of every new or modified file in organized sections.
+
+---
+
+20. FINAL DELIVERY REPORT
+
+After implementing the changes, provide:
+
+1. Executive Summary.
+2. Original Architecture Findings.
+3. Confirmed Bugs.
+4. Implemented Fixes.
+5. Telegram Integration Changes.
+6. Participant Retrieval Changes.
+7. Telegram ID Precision Changes.
+8. Database Changes.
+9. API Changes.
+10. Frontend Changes.
+11. Security Improvements.
+12. CSV Export Improvements.
+13. New Files.
+14. Modified Files.
+15. Database Migrations.
+16. Tests Added.
+17. Tests Actually Executed.
+18. Build Results.
+19. Remaining Limitations.
+20. Deployment Instructions.
+
+For each significant change, provide:
+
+- File path.
+- What changed.
+- Why it changed.
+- Expected behavior.
+
+Clearly distinguish completed work from unfinished recommendations.
+
+---
+
+FINAL SUCCESS CRITERIA
+
+The project is considered successfully improved only when:
+
+- Existing working functionality is preserved.
+- Telegram Bot API and MTProto responsibilities are separated.
+- Community metadata is not confused with participant records.
+- Participant retrieval uses only officially accessible information.
+- Pagination is correct where supported.
+- Large Telegram IDs remain exact.
+- Dashboard counters reflect real backend records.
+- Export controls never exceed available records.
+- CSV output is accurate and secure.
+- Telegram sessions are properly isolated and protected.
+- API errors are handled consistently.
+- Tests cover critical behavior.
+- No fabricated records or completion statistics exist.
+- The application remains maintainable and compatible with its existing stack.
+
+Now begin inspecting the actual project files and implement the improvements. Do not return only a plan. Deliver real code changes and an honest verification report.

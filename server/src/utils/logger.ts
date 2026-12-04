@@ -1,3 +1,5 @@
+import { redactSensitiveMeta } from './errors.ts';
+
 export type LogLevel = 'info' | 'warn' | 'error';
 
 export function logStructured(
@@ -5,11 +7,12 @@ export function logStructured(
   event: string,
   meta: Record<string, unknown> = {},
 ): void {
+  const safeMeta = redactSensitiveMeta(meta) as Record<string, unknown>;
   const entry = {
     ts: new Date().toISOString(),
     level,
     event,
-    ...meta,
+    ...safeMeta,
   };
   const line = JSON.stringify(entry);
   if (level === 'error') {

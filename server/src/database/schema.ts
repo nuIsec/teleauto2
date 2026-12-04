@@ -201,6 +201,16 @@ export const telegramCommunities = mysqlTable(
     photoFileId: varchar('photo_file_id', { length: 255 }),
     botIsAdmin: boolean('bot_is_admin').notNull().default(false),
     canInviteUsers: boolean('can_invite_users').notNull().default(false),
+    accessStatus: varchar('access_status', { length: 64 })
+      .notNull()
+      .default('accessible'),
+    participantVisibility: varchar('participant_visibility', { length: 64 })
+      .notNull()
+      .default('unknown'),
+    dataSource: varchar('data_source', { length: 64 })
+      .notNull()
+      .default('bot_api'),
+    restrictionsJson: text('restrictions_json'),
     rawMetaJson: longtext('raw_meta_json'),
     lastSyncedAt: bigint('last_synced_at', { mode: 'number' }).notNull(),
     createdAt: bigint('created_at', { mode: 'number' }).notNull(),
@@ -507,10 +517,15 @@ export const telegramAccounts = mysqlTable(
     accountStatus: varchar('account_status', { length: 32 })
       .notNull()
       .default('active'),
+    connectionStatus: varchar('connection_status', { length: 32 })
+      .notNull()
+      .default('disconnected'),
     telegramUserId: varchar('telegram_user_id', { length: 64 }),
     telegramUsername: varchar('telegram_username', { length: 191 }),
     telegramFirstName: varchar('telegram_first_name', { length: 191 }),
     lastConnectedAt: bigint('last_connected_at', { mode: 'number' }),
+    lastValidationAt: bigint('last_validation_at', { mode: 'number' }),
+    lastError: text('last_error'),
     revokedAt: bigint('revoked_at', { mode: 'number' }),
     revokedReason: varchar('revoked_reason', { length: 255 }),
     createdAt: bigint('created_at', { mode: 'number' }).notNull(),
@@ -543,5 +558,120 @@ export const telegramMtprotoChallenges = mysqlTable(
   (table) => [
     index('telegram_mtproto_challenges_user_idx').on(table.userId),
     index('telegram_mtproto_challenges_expires_idx').on(table.expiresAt),
+  ],
+);
+
+export const retrievalJobs = mysqlTable(
+  'retrieval_jobs',
+  {
+    id: varchar('id', { length: 191 }).primaryKey(),
+    userId: varchar('user_id', { length: 191 })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    communityId: varchar('community_id', { length: 191 })
+      .notNull()
+      .references(() => telegramCommunities.id, { onDelete: 'cascade' }),
+    telegramAccountId: varchar('telegram_account_id', { length: 191 }).references(
+      () => telegramAccounts.id,
+      { onDelete: 'set null' },
+    ),
+    status: varchar('status', { length: 32 }).notNull().default('queued'),
+    mode: varchar('mode', { length: 32 }).notNull().default('participants'),
+    reportedMemberCount: int('reported_member_count'),
+    recordsReturned: int('records_returned').notNull().default(0),
+    uniqueRecordsProcessed: int('unique_records_processed').notNull().default(0),
+    duplicateRecords: int('duplicate_records').notNull().default(0),
+    invalidRecords: int('invalid_records').notNull().default(0),
+    exportableRecords: int('exportable_records').notNull().default(0),
+    nextOffset: int('next_offset').notNull().default(0),
+    cursorToken: varchar('cursor_token', { length: 255 }),
+    nextRunAt: bigint('next_run_at', { mode: 'number' }),
+    startedAt: bigint('started_at', { mode: 'number' }),
+    completedAt: bigint('completed_at', { mode: 'number' }),
+    errorCode: varchar('error_code', { length: 128 }),
+    completionReason: text('completion_reason'),
+    restrictionsJson: text('restrictions_json'),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('retrieval_jobs_user_community_status_idx').on(
+      table.userId,
+      table.communityId,
+      table.status,
+    ),
+    index('retrieval_jobs_status_next_idx').on(table.status, table.nextRunAt),
+    index('retrieval_jobs_created_idx').on(table.createdAt),
+  ],
+);
+
+export const participantRecords = mysqlTable(
+  'participant_records',
+  {
+    id: varchar('id', { length: 191 }).primaryKey(),
+    userId: varchar('user_id', { length: 191 })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    communityId: varchar('community_id', { length: 191 })
+      .notNull()
+      .references(() => telegramCommunities.id, { onDelete: 'cascade' }),
+    jobId: varchar('job_id', { length: 191 }).references(
+      () => retrievalJobs.id,
+      { onDelete: 'set null' },
+    ),
+    telegramUserId: varchar('telegram_user_id', { length: 64 }).notNull(),
+    username: varchar('username', { length: 191 }),
+    firstName: varchar('first_name', { length: 191 }),
+    role: varchar('role', { length: 32 }).notNull().default('member'),
+    retrievalSource: varchar('retrieval_source', { length: 32 })
+      .notNull()
+      .default('mtproto'),
+    isExportable: boolean('is_exportable').notNull().default(true),
+    retrievedAt: bigint('retrieved_at', { mode: 'number' }).notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('participant_records_user_comm_uid_unique').on(
+      table.userId,
+      table.communityId,
+      table.telegramUserId,
+    ),
+    index('participant_records_user_comm_role_idx').on(
+      table.userId,
+      table.communityId,
+      table.role,
+    ),
+    index('participant_records_job_idx').on(table.jobId),
+    index('participant_records_uid_idx').on(table.telegramUserId),
+  ],
+);
+
+export const exportLogs = mysqlTable(
+  'export_logs',
+  {
+    id: varchar('id', { length: 191 }).primaryKey(),
+    userId: varchar('user_id', { length: 191 })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    communityId: varchar('community_id', { length: 191 }).references(
+      () => telegramCommunities.id,
+      { onDelete: 'set null' },
+    ),
+    jobId: varchar('job_id', { length: 191 }).references(
+      () => retrievalJobs.id,
+      { onDelete: 'set null' },
+    ),
+    exportType: varchar('export_type', { length: 64 }).notNull(),
+    selectedCount: int('selected_count').notNull().default(0),
+    exportedCount: int('exported_count').notNull().default(0),
+    duplicateCount: int('duplicate_count').notNull().default(0),
+    invalidCount: int('invalid_count').notNull().default(0),
+    status: varchar('status', { length: 32 }).notNull().default('completed'),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('export_logs_user_created_idx').on(table.userId, table.createdAt),
+    index('export_logs_community_idx').on(table.communityId),
   ],
 );

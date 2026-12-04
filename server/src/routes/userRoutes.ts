@@ -32,11 +32,13 @@ import {
   getUserSubscriptionSummary,
   getUserUsageMetrics,
 } from '../services/subscriptionService.ts';
+import { RetrievalJobRepository } from '../repositories/retrievalJobRepository.ts';
 import {
   formatIdsCsv,
   parseCsvIdentifiers,
-  sanitizeTelegramUsername,
+  streamParticipantsToCsvLines,
 } from '../utils/csv.ts';
+import { normalizeTelegramUserId } from '../utils/telegramId.ts';
 
 function paramStr(val: string | string[] | undefined): string {
   return Array.isArray(val) ? (val[0] ?? '') : (val ?? '');
@@ -62,11 +64,6 @@ const upload = multer({
     }
     cb(null, true);
   },
-});
-
-const inspectChannelSchema = z.object({
-  username: z.string().trim().min(2).max(120),
-  includeAdmins: z.boolean().optional().default(false),
 });
 
 const exportIdsSchema = z.object({
@@ -206,149 +203,6 @@ export function createUserRouter(): Router {
     });
   });
 
-  router.post('/telegram/inspect', async (req: RequestWithAuth, res) => {
-    const parsed = inspectChannelSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Provide a valid Telegram channel or group username.' });
-      return;
-    }
-
-    const sanitizedUsername = sanitizeTelegramUsername(parsed.data.username);
-    if (!sanitizedUsername) {
-      res.status(400).json({
-        error: 'Username must be 4-32 characters (letters, numbers, underscores) such as @channelname.',
-      });
-      return;
-    }
-
-    const conn = await getDatabase();
-    const userId = req.authUser!.id;
-    const quota = await checkSubscriptionAllowance(conn, userId, 'channel_lookup');
-    if (!quota.allowed) {
-      res.status(403).json({ error: quota.reason });
-      return;
-    }
-
-    try {
-      const client = new TelegramBotClient(conn);
-      const info = await client.inspectPublicCommunity(sanitizedUsername, {
-        userId,
-        includeAdmins: parsed.data.includeAdmins,
-      });
-
-      const now = Date.now();
-      const [existing] = await conn.db
-        .select()
-        .from(telegramCommunities)
-        .where(
-          and(
-            eq(telegramCommunities.userId, userId),
-            eq(telegramCommunities.telegramChatId, info.telegramChatId),
-          ),
-        )
-        .limit(1);
-
-      let communityId: string;
-      if (existing) {
-        communityId = existing.id;
-        await conn.db
-          .update(telegramCommunities)
-          .set({
-            username: info.username,
-            title: info.title,
-            type: info.type,
-            description: info.description,
-            memberCount: info.memberCount,
-            photoFileId: info.photoFileId,
-            botIsAdmin: info.botIsAdmin,
-            canInviteUsers: info.canInviteUsers,
-            rawMetaJson: JSON.stringify(info),
-            lastSyncedAt: now,
-          })
-          .where(eq(telegramCommunities.id, existing.id));
-      } else {
-        communityId = generateId('com');
-        await conn.db.insert(telegramCommunities).values({
-          id: communityId,
-          userId,
-          telegramChatId: info.telegramChatId,
-          username: info.username,
-          title: info.title,
-          type: info.type,
-          description: info.description,
-          memberCount: info.memberCount,
-          photoFileId: info.photoFileId,
-          botIsAdmin: info.botIsAdmin,
-          canInviteUsers: info.canInviteUsers,
-          rawMetaJson: JSON.stringify(info),
-          lastSyncedAt: now,
-          createdAt: now,
-        });
-      }
-
-      await logAudit(conn, {
-        actorUserId: userId,
-        action: 'inspect_telegram_community',
-        resourceType: 'telegram_community',
-        resourceId: communityId,
-        ipAddress: getClientIp(req),
-        details: { username: info.username },
-      });
-
-      res.json({
-        community: {
-          id: communityId,
-          ...info,
-          photoUrl: info.photoFileId
-            ? `/api/telegram/photo/${encodeURIComponent(info.photoFileId)}`
-            : null,
-        },
-      });
-    } catch (err) {
-      if (err instanceof TelegramServiceError) {
-        res.status(err.statusCode).json({ error: err.message });
-        return;
-      }
-      res.status(502).json({ error: 'Unable to retrieve Telegram community information.' });
-    }
-  });
-
-  router.get('/telegram/communities', async (req: RequestWithAuth, res) => {
-    const conn = await getDatabase();
-    const rows = await conn.db
-      .select()
-      .from(telegramCommunities)
-      .where(eq(telegramCommunities.userId, req.authUser!.id))
-      .orderBy(desc(telegramCommunities.lastSyncedAt))
-      .limit(50);
-
-    const list = rows.map((c) => ({
-      ...c,
-      photoUrl: c.photoFileId
-        ? `/api/telegram/photo/${encodeURIComponent(c.photoFileId)}`
-        : null,
-    }));
-    res.json({ communities: list });
-  });
-
-  router.get('/telegram/photo/:fileId', async (req: RequestWithAuth, res) => {
-    const fileId = paramStr(req.params.fileId);
-    if (!fileId || !/^[a-zA-Z0-9_-]{8,200}$/.test(fileId)) {
-      res.status(400).json({ error: 'Invalid media identifier.' });
-      return;
-    }
-    const conn = await getDatabase();
-    try {
-      const client = new TelegramBotClient(conn);
-      const { buffer, contentType } = await client.getFileBytes(fileId);
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'private, max-age=3600');
-      res.send(buffer);
-    } catch {
-      res.status(404).end();
-    }
-  });
-
   router.post('/export/ids', async (req: RequestWithAuth, res) => {
     const parsed = exportIdsSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -359,7 +213,7 @@ export function createUserRouter(): Router {
     const slice = parsed.data.limit
       ? parsed.data.ids.slice(0, parsed.data.limit)
       : parsed.data.ids;
-    const { csv, exportedCount } = formatIdsCsv(slice);
+    const { csv, exportedCount, duplicateCount, rejectedCount, stats } = formatIdsCsv(slice);
 
     if (exportedCount === 0) {
       res.status(400).json({ error: 'No valid numeric Telegram IDs remained after validation.' });
@@ -367,17 +221,32 @@ export function createUserRouter(): Router {
     }
 
     const conn = await getDatabase();
-    await logAudit(conn, {
-      actorUserId: req.authUser!.id,
-      action: 'export_ids_csv',
-      resourceType: 'csv_export',
-      ipAddress: getClientIp(req),
-      details: { exportedCount },
-    });
+    await Promise.all([
+      new RetrievalJobRepository(conn).recordExportLog({
+        userId: req.authUser!.id,
+        exportType: 'ids_list',
+        selectedCount: stats.selectedCount,
+        exportedCount: stats.exportedCount,
+        duplicateCount,
+        invalidCount: rejectedCount,
+      }),
+      logAudit(conn, {
+        actorUserId: req.authUser!.id,
+        action: 'export_ids_csv',
+        resourceType: 'csv_export',
+        ipAddress: getClientIp(req),
+        details: { exportedCount, duplicateCount, rejectedCount },
+      }),
+    ]);
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="ids.csv"');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Export-Count', String(exportedCount));
+    res.setHeader('X-Export-Selected', String(stats.selectedCount));
+    res.setHeader('X-Export-Duplicates', String(duplicateCount));
+    res.setHeader('X-Export-Invalid', String(rejectedCount));
+    res.setHeader('X-Export-Timestamp', stats.exportedAt);
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).send(csv);
   });
@@ -411,16 +280,30 @@ export function createUserRouter(): Router {
       )
       .orderBy(asc(importRecords.rowNumber));
 
-    const ids = rows
+    const validRecords = rows
       .map((r) => r.normalizedId)
-      .filter((id): id is string => Boolean(id));
-    const sliced =
-      maxLimit && Number.isFinite(maxLimit) && maxLimit > 0
-        ? ids.slice(0, maxLimit)
-        : ids;
+      .filter((id): id is string => Boolean(id))
+      .map((telegramUserId) => ({ telegramUserId }));
 
-    const { csv, exportedCount } = formatIdsCsv(sliced);
-    if (exportedCount === 0) {
+    if (validRecords.length === 0) {
+      res.status(400).json({ error: 'No valid numeric IDs available to export.' });
+      return;
+    }
+
+    const chunks: string[] = [];
+    const stats = streamParticipantsToCsvLines(
+      validRecords,
+      (chunk) => chunks.push(chunk),
+      {
+        mode: 'ids_only',
+        limit:
+          maxLimit && Number.isFinite(maxLimit) && maxLimit > 0
+            ? maxLimit
+            : undefined,
+      },
+    );
+
+    if (stats.exportedCount === 0) {
       res.status(400).json({ error: 'No valid numeric IDs available to export.' });
       return;
     }
@@ -428,8 +311,25 @@ export function createUserRouter(): Router {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="ids.csv"');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Export-Count', String(stats.exportedCount));
+    res.setHeader('X-Export-Selected', String(stats.selectedCount));
+    res.setHeader('X-Export-Duplicates', String(stats.duplicateCount));
+    res.setHeader('X-Export-Invalid', String(stats.invalidCount));
+    res.setHeader('X-Export-Timestamp', stats.exportedAt);
     res.setHeader('Cache-Control', 'no-store');
-    res.status(200).send(csv);
+    for (const chunk of chunks) {
+      res.write(chunk);
+    }
+    res.end();
+
+    await new RetrievalJobRepository(conn).recordExportLog({
+      userId,
+      exportType: 'imported_file',
+      selectedCount: stats.selectedCount,
+      exportedCount: stats.exportedCount,
+      duplicateCount: stats.duplicateCount,
+      invalidCount: stats.invalidCount,
+    });
   });
 
   router.get('/files', async (req: RequestWithAuth, res) => {
@@ -987,18 +887,24 @@ export function createUserRouter(): Router {
       return;
     }
 
+    const safeTelegramUserId = normalizeTelegramUserId(row.jr.telegramUserId);
+    if (!safeTelegramUserId) {
+      res.status(400).json({ error: 'Stored join-request Telegram user ID is invalid.' });
+      return;
+    }
+
     const client = new TelegramBotClient(conn);
     try {
       if (decision === 'approve') {
         await client.approveJoinRequest(
           row.community.telegramChatId,
-          Number(row.jr.telegramUserId),
+          safeTelegramUserId,
           userId,
         );
       } else {
         await client.declineJoinRequest(
           row.community.telegramChatId,
-          Number(row.jr.telegramUserId),
+          safeTelegramUserId,
           userId,
         );
       }

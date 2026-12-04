@@ -12,20 +12,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/components/providers/ToastProvider';
 import { ApiError, apiRequest, formatDateTime } from '@/lib/api';
-
-interface TelegramAccountSummary {
-  id: string;
-  userId: string;
-  accountStatus: 'active' | 'revoked' | 'expired' | 'disconnected';
-  telegramUserId: string | null;
-  telegramUsername: string | null;
-  telegramFirstName: string | null;
-  lastConnectedAt: number | null;
-  revokedAt: number | null;
-  revokedReason: string | null;
-  createdAt: number;
-  updatedAt: number;
-}
+import type { TelegramAccountSummary } from './types';
 
 export function MtprotoAccountSection() {
   const { notify } = useToast();
@@ -273,16 +260,29 @@ export function MtprotoAccountSection() {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <p className="text-sm font-medium text-zinc-950 dark:text-white">
-                          {acc.telegramFirstName || 'Telegram Account'}{' '}
-                          {acc.telegramUsername ? (
-                            <span className="font-mono-tabular text-xs text-blue-600 dark:text-blue-400">
-                              {acc.telegramUsername}
-                            </span>
-                          ) : null}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-medium text-zinc-950 dark:text-white">
+                            {acc.telegramFirstName || 'Telegram Account'}{' '}
+                            {acc.telegramUsername ? (
+                              <span className="font-mono-tabular text-xs text-blue-600 dark:text-blue-400">
+                                {acc.telegramUsername}
+                              </span>
+                            ) : null}
+                          </p>
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-medium capitalize ${
+                              acc.connectionStatus === 'connected'
+                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : acc.connectionStatus === 'rate_limited'
+                                  ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                  : 'bg-zinc-200 text-zinc-700 dark:bg-white/10 dark:text-zinc-300'
+                            }`}
+                          >
+                            {acc.connectionStatus.replace('_', ' ')}
+                          </span>
+                        </div>
                         <p className="mt-0.5 text-[11px] text-zinc-500">
-                          Status:{' '}
+                          Account:{' '}
                           <span
                             className={
                               acc.accountStatus === 'active'
@@ -292,10 +292,17 @@ export function MtprotoAccountSection() {
                           >
                             {acc.accountStatus}
                           </span>
-                          {acc.lastConnectedAt
-                            ? ` · Last connected: ${formatDateTime(acc.lastConnectedAt)}`
-                            : ''}
+                          {acc.lastValidationAt
+                            ? ` · Validated: ${formatDateTime(acc.lastValidationAt)}`
+                            : acc.lastConnectedAt
+                              ? ` · Last connected: ${formatDateTime(acc.lastConnectedAt)}`
+                              : ''}
                         </p>
+                        {acc.lastError && (
+                          <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                            Last error: {acc.lastError}
+                          </p>
+                        )}
                         {acc.revokedReason && (
                           <p className="mt-1 text-[11px] text-zinc-600 dark:text-zinc-400">
                             {acc.revokedReason}

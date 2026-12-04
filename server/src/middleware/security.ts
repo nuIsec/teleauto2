@@ -158,12 +158,33 @@ export function verifyCsrfOrigin(
     }
   }
 
-  if (xRequestedWith === 'XMLHttpRequest' || req.headers['content-type']?.includes('application/json')) {
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      const refHost = new URL(referer).host;
+      const cfg = loadConfig();
+      const appHost = cfg.appUrl ? new URL(cfg.appUrl).host : null;
+      if ((hostHeader && refHost === hostHeader) || (appHost && refHost === appHost)) {
+        next();
+        return;
+      }
+      res.status(403).json({ error: 'Invalid request.' });
+      return;
+    } catch {
+      res.status(403).json({ error: 'Invalid request.' });
+      return;
+    }
+  }
+
+  if (
+    xRequestedWith === 'XMLHttpRequest' ||
+    req.headers['content-type']?.includes('application/json')
+  ) {
     next();
     return;
   }
 
-  next();
+  res.status(403).json({ error: 'CSRF verification required.' });
 }
 
 export const authRateLimiter = rateLimit({
@@ -172,6 +193,14 @@ export const authRateLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Unable to complete this request right now. Please try again later.' },
+});
+
+export const retrievalJobRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Please wait before starting additional retrieval jobs.' },
 });
 
 export const apiRateLimiter = rateLimit({

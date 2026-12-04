@@ -10,7 +10,7 @@
     "clean": "next clean",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx server/src/database/migrate.ts",
-    "test": "tsx --test server/src/tests/*.test.ts"
+    "test": "tsx --test server/src/tests/*.test.ts server/src/tests/telegram/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

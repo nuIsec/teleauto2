@@ -11,16 +11,18 @@ import { resolveTelegramCredentials } from '../integrations/telegram.ts';
 import { timingSafeEqualStr } from '../utils/crypto.ts';
 import { logStructured } from '../utils/logger.ts';
 
+import { bigIntLikeToString, normalizeTelegramChatId, normalizeTelegramUserId } from '../utils/telegramId.ts';
+
 interface TelegramWebhookUpdate {
   update_id?: number;
   chat_join_request?: {
     chat: {
-      id: number;
+      id: number | string;
       title?: string;
       username?: string;
     };
     from: {
-      id: number;
+      id: number | string;
       first_name?: string;
       last_name?: string;
       username?: string;
@@ -33,12 +35,12 @@ interface TelegramWebhookUpdate {
   };
   chat_member?: {
     chat: {
-      id: number;
+      id: number | string;
     };
     new_chat_member?: {
       status?: string;
       user?: {
-        id: number;
+        id: number | string;
       };
     };
   };
@@ -71,14 +73,20 @@ export function createTelegramWebhookRouter(): Router {
     try {
       if (update.chat_join_request) {
         const jr = update.chat_join_request;
-        const chatIdStr = String(jr.chat.id);
-        const [community] = await conn.db
-          .select()
-          .from(telegramCommunities)
-          .where(eq(telegramCommunities.telegramChatId, chatIdStr))
-          .limit(1);
+        const chatIdStr =
+          normalizeTelegramChatId(jr.chat.id) || bigIntLikeToString(jr.chat.id) || '';
+        const fromUserId =
+          normalizeTelegramUserId(jr.from.id) || bigIntLikeToString(jr.from.id) || '';
 
-        if (community) {
+        const [community] = chatIdStr
+          ? await conn.db
+              .select()
+              .from(telegramCommunities)
+              .where(eq(telegramCommunities.telegramChatId, chatIdStr))
+              .limit(1)
+          : [];
+
+        if (community && fromUserId) {
           let matchedCampaignId: string | null = null;
           if (jr.invite_link?.invite_link) {
             const [eventRow] = await conn.db
@@ -96,7 +104,7 @@ export function createTelegramWebhookRouter(): Router {
               id: generateId('jr'),
               campaignId: matchedCampaignId,
               communityId: community.id,
-              telegramUserId: String(jr.from.id),
+              telegramUserId: fromUserId,
               username: jr.from.username ? `@${jr.from.username}` : null,
               firstName: jr.from.first_name ?? null,
               lastName: jr.from.last_name ?? null,
@@ -122,8 +130,8 @@ export function createTelegramWebhookRouter(): Router {
 
       if (update.chat_member?.new_chat_member?.status === 'member') {
         logStructured('info', 'telegram_member_joined_confirmed', {
-          chatId: String(update.chat_member.chat.id),
-          userId: String(update.chat_member.new_chat_member.user?.id || ''),
+          chatId: bigIntLikeToString(update.chat_member.chat.id) || '',
+          userId: bigIntLikeToString(update.chat_member.new_chat_member.user?.id) || '',
         });
       }
 

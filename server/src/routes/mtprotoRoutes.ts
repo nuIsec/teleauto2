@@ -5,14 +5,15 @@ import { getDatabase } from '../database/index.ts';
 import {
   getMtprotoManager,
   MtprotoServiceError,
-} from '../integrations/telegramMtproto.ts';
+} from '../integrations/telegram/mtprotoClient.ts';
 import {
   authRateLimiter,
   getClientIp,
   requireAuth,
   type RequestWithAuth,
 } from '../middleware/security.ts';
-import { listUserTelegramAccounts } from '../services/mtprotoSessionService.ts';
+import { TelegramAccountService } from '../services/telegram/telegramAccountService.ts';
+import { getOrCreateRequestId, sendApiError } from '../utils/errors.ts';
 
 const startAuthSchema = z.object({
   phoneNumber: z
@@ -46,11 +47,20 @@ export function createMtprotoRouter(): Router {
     const conn = await getDatabase();
     const cfg = loadConfig();
     const integrations = getIntegrationStatus(cfg);
-    const accounts = await listUserTelegramAccounts(conn, req.authUser!.id);
+    const accounts = await new TelegramAccountService(conn).listAccounts(
+      req.authUser!.id,
+    );
+    const requestId = getOrCreateRequestId(req);
 
     res.json({
+      success: true,
+      data: {
+        configured: integrations.telegramMtprotoConfigured,
+        accounts,
+      },
       configured: integrations.telegramMtprotoConfigured,
       accounts,
+      requestId,
     });
   });
 
@@ -60,11 +70,10 @@ export function createMtprotoRouter(): Router {
     async (req: RequestWithAuth, res) => {
       const parsed = startAuthSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({
-          error:
-            parsed.error.issues[0]?.message ||
-            'Explicit authorization and a valid international phone number are required.',
-        });
+        const msg =
+          parsed.error.issues[0]?.message ||
+          'Explicit authorization and a valid international phone number are required.';
+        sendApiError(res, req, 400, 'INVALID_INPUT', msg);
         return;
       }
 
@@ -78,13 +87,33 @@ export function createMtprotoRouter(): Router {
           explicitAuthorization: parsed.data.explicitAuthorization,
           ipAddress: getClientIp(req),
         });
-        res.json(result);
+        const requestId = getOrCreateRequestId(req);
+        res.json({
+          success: true,
+          data: result,
+          ...result,
+          requestId,
+        });
       } catch (err) {
         if (err instanceof MtprotoServiceError) {
-          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          sendApiError(
+            res,
+            req,
+            err.statusCode,
+            err.code,
+            err.message,
+            err.retryable,
+          );
           return;
         }
-        res.status(502).json({ error: 'Unable to initiate Telegram MTProto verification.' });
+        sendApiError(
+          res,
+          req,
+          502,
+          'MTPROTO_AUTH_START_FAILED',
+          'Unable to initiate Telegram MTProto verification.',
+          true,
+        );
       }
     },
   );
@@ -95,11 +124,10 @@ export function createMtprotoRouter(): Router {
     async (req: RequestWithAuth, res) => {
       const parsed = verifyAuthSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({
-          error:
-            parsed.error.issues[0]?.message ||
-            'Challenge ID, verification code, and link confirmation are required.',
-        });
+        const msg =
+          parsed.error.issues[0]?.message ||
+          'Challenge ID, verification code, and link confirmation are required.';
+        sendApiError(res, req, 400, 'INVALID_INPUT', msg);
         return;
       }
 
@@ -114,13 +142,33 @@ export function createMtprotoRouter(): Router {
           confirmAccountLink: parsed.data.confirmAccountLink,
           ipAddress: getClientIp(req),
         });
-        res.status(201).json({ account });
+        const requestId = getOrCreateRequestId(req);
+        res.status(201).json({
+          success: true,
+          data: { account },
+          account,
+          requestId,
+        });
       } catch (err) {
         if (err instanceof MtprotoServiceError) {
-          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          sendApiError(
+            res,
+            req,
+            err.statusCode,
+            err.code,
+            err.message,
+            err.retryable,
+          );
           return;
         }
-        res.status(502).json({ error: 'Unable to verify Telegram MTProto authorization.' });
+        sendApiError(
+          res,
+          req,
+          502,
+          'MTPROTO_AUTH_VERIFY_FAILED',
+          'Unable to verify Telegram MTProto authorization.',
+          true,
+        );
       }
     },
   );
@@ -128,60 +176,80 @@ export function createMtprotoRouter(): Router {
   router.post('/mtproto/accounts/:id/verify', async (req: RequestWithAuth, res) => {
     const accountId = paramStr(req.params.id);
     const conn = await getDatabase();
-    const manager = getMtprotoManager(conn);
+    const service = new TelegramAccountService(conn);
 
     try {
-      const account = await manager.verifyAccountConnection({
+      const account = await service.verifyConnection({
         userId: req.authUser!.id,
         accountId,
         ipAddress: getClientIp(req),
       });
-      res.json({ account });
+      const requestId = getOrCreateRequestId(req);
+      res.json({
+        success: true,
+        data: { account },
+        account,
+        requestId,
+      });
     } catch (err) {
       if (err instanceof MtprotoServiceError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        sendApiError(
+          res,
+          req,
+          err.statusCode,
+          err.code,
+          err.message,
+          err.retryable,
+        );
         return;
       }
-      res.status(502).json({ error: 'Unable to verify MTProto session connectivity.' });
+      sendApiError(
+        res,
+        req,
+        502,
+        'MTPROTO_VERIFY_FAILED',
+        'Unable to verify MTProto session connectivity.',
+        true,
+      );
     }
   });
 
   router.post('/mtproto/accounts/:id/revoke', async (req: RequestWithAuth, res) => {
     const accountId = paramStr(req.params.id);
     const conn = await getDatabase();
-    const manager = getMtprotoManager(conn);
+    const service = new TelegramAccountService(conn);
 
-    const revoked = await manager.revokeAccount({
+    const revoked = await service.revokeAccount({
       accountId,
       userId: req.authUser!.id,
-      actorUserId: req.authUser!.id,
-      reason: 'Revoked by account owner',
       ipAddress: getClientIp(req),
     });
 
     if (!revoked) {
-      res.status(404).json({ error: 'Telegram account not found.' });
+      sendApiError(res, req, 404, 'ACCOUNT_NOT_FOUND', 'Telegram account not found.');
       return;
     }
-    res.json({ ok: true });
+    const requestId = getOrCreateRequestId(req);
+    res.json({ success: true, ok: true, data: { ok: true }, requestId });
   });
 
   router.delete('/mtproto/accounts/:id', async (req: RequestWithAuth, res) => {
     const accountId = paramStr(req.params.id);
     const conn = await getDatabase();
-    const manager = getMtprotoManager(conn);
+    const service = new TelegramAccountService(conn);
 
-    const removed = await manager.disconnectAccount({
+    const removed = await service.disconnectAccount({
       userId: req.authUser!.id,
       accountId,
       ipAddress: getClientIp(req),
     });
 
     if (!removed) {
-      res.status(404).json({ error: 'Telegram account not found.' });
+      sendApiError(res, req, 404, 'ACCOUNT_NOT_FOUND', 'Telegram account not found.');
       return;
     }
-    res.json({ ok: true });
+    const requestId = getOrCreateRequestId(req);
+    res.json({ success: true, ok: true, data: { ok: true }, requestId });
   });
 
   return router;

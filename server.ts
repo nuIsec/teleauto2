@@ -5,6 +5,7 @@ import next from 'next';
 import { loadConfig, validateStartupConfig } from './server/src/config/env.ts';
 import { getDatabase } from './server/src/database/index.ts';
 import { CampaignWorker } from './server/src/jobs/campaignWorker.ts';
+import { RetrievalWorker } from './server/src/jobs/retrievalWorker.ts';
 import {
   apiRateLimiter,
   attachAuthUser,
@@ -16,8 +17,10 @@ import { createAdminRouter } from './server/src/routes/adminRoutes.ts';
 import { createAuthRouter } from './server/src/routes/authRoutes.ts';
 import { createMtprotoRouter } from './server/src/routes/mtprotoRoutes.ts';
 import { createPublicRouter } from './server/src/routes/publicRoutes.ts';
+import { createTelegramRouter } from './server/src/routes/telegramRoutes.ts';
 import { createTelegramWebhookRouter } from './server/src/routes/telegramWebhookRoutes.ts';
 import { createUserRouter } from './server/src/routes/userRoutes.ts';
+import { requestIdMiddleware } from './server/src/utils/errors.ts';
 import { logStructured } from './server/src/utils/logger.ts';
 
 export function createApiApp(): Express {
@@ -28,6 +31,7 @@ export function createApiApp(): Express {
   app.disable('x-powered-by');
 
   app.use(createSecurityHeadersMiddleware());
+  app.use('/api', requestIdMiddleware);
   app.use('/api', cookieParser());
   app.use('/api', express.json({ limit: '1mb' }));
   app.use('/api', express.urlencoded({ extended: false, limit: '1mb' }));
@@ -52,6 +56,7 @@ export function createApiApp(): Express {
   app.use('/api', createAuthRouter());
   app.use('/api', createTelegramWebhookRouter());
   app.use('/api', createMtprotoRouter());
+  app.use('/api', createTelegramRouter());
   app.use('/api/admin', createAdminRouter());
   app.use('/api', createUserRouter());
 
@@ -108,6 +113,9 @@ async function main(): Promise<void> {
   const worker = new CampaignWorker(conn);
   worker.start(1500);
 
+  const retrievalWorker = new RetrievalWorker(conn);
+  retrievalWorker.start(1500);
+
   const server = app.listen(cfg.port, cfg.host, () => {
     logStructured('info', 'server_listening', {
       host: cfg.host,
@@ -121,6 +129,7 @@ async function main(): Promise<void> {
     logStructured('info', 'graceful_shutdown_start', { signal });
     await Promise.all([
       worker.stop(),
+      retrievalWorker.stop(),
       getMtprotoManager(conn).shutdownAll(),
     ]);
     server.close(() => {

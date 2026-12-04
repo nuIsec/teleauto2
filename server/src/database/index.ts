@@ -102,9 +102,13 @@ export function createDatabaseConnection(options?: {
 function isIgnorableMysqlIndexError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const anyErr = err as { errno?: number; code?: string; message?: string };
+  if (anyErr.errno === 1060 || anyErr.code === 'ER_DUP_FIELDNAME') return true;
   if (anyErr.errno === 1061 || anyErr.code === 'ER_DUP_KEYNAME') return true;
   if (anyErr.errno === 1050 || anyErr.code === 'ER_TABLE_EXISTS_ERROR') return true;
-  return Boolean(anyErr.message && /Duplicate key name|already exists/i.test(anyErr.message));
+  return Boolean(
+    anyErr.message &&
+      /Duplicate key name|Duplicate column name|already exists/i.test(anyErr.message),
+  );
 }
 
 export async function runMigrations(conn: DatabaseConnection): Promise<void> {
