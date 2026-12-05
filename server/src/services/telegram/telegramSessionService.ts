@@ -1,5 +1,5 @@
 import { and, eq, isNull } from 'drizzle-orm';
-import { loadConfig } from '../../config/env.ts';
+import { loadConfig, type EncryptionKeyEntry } from '../../config/env.ts';
 import {
   generateId,
   getAffectedRows,
@@ -13,7 +13,8 @@ import {
   type TelegramAccountStatus,
   type TelegramConnectionStatus,
 } from '../../repositories/telegramAccountRepository.ts';
-import { decryptSecret, encryptSecret } from '../../utils/crypto.ts';
+import { decryptSecretWithMeta, encryptSecret } from '../../utils/crypto.ts';
+import { redactSensitiveText } from '../../utils/errors.ts';
 import { logAudit, logSecurityEvent } from '../securityService.ts';
 
 export type {
@@ -27,13 +28,31 @@ export class MtprotoSessionError extends Error {
   statusCode: number;
 
   constructor(message: string, statusCode = 400) {
-    super(message);
+    super(redactSensitiveText(message));
     this.statusCode = statusCode;
   }
 }
 
-function getEncryptionKey(overrideKey?: string): string {
-  return overrideKey || loadConfig().encryptionKey;
+function getKeyring(override?: {
+  encryptionKey?: string;
+  encryptionKeyId?: string;
+  previousKeys?: Array<string | EncryptionKeyEntry>;
+}) {
+  const cfg = loadConfig();
+  if (override?.encryptionKey) {
+    return {
+      key: override.encryptionKey,
+      keyId: override.encryptionKeyId,
+      previousKeys: override.previousKeys ?? cfg.encryptionPreviousKeys,
+      usingServerConfig: false,
+    };
+  }
+  return {
+    key: cfg.encryptionKey,
+    keyId: cfg.encryptionKeyId,
+    previousKeys: override?.previousKeys ?? cfg.encryptionPreviousKeys,
+    usingServerConfig: true,
+  };
 }
 
 export async function listUserTelegramAccounts(
@@ -65,6 +84,7 @@ export async function saveEncryptedTelegramAccount(
     telegramUsername?: string | null;
     telegramFirstName?: string | null;
     encryptionKey?: string;
+    encryptionKeyId?: string;
     ipAddress?: string;
   },
 ): Promise<SafeTelegramAccountSummary> {
@@ -72,15 +92,22 @@ export async function saveEncryptedTelegramAccount(
     throw new MtprotoSessionError('Cannot persist an empty Telegram session.', 400);
   }
 
-  const key = getEncryptionKey(params.encryptionKey);
-  const encryptedSession = encryptSecret(params.rawSessionString, key);
+  const keyring = getKeyring({
+    encryptionKey: params.encryptionKey,
+    encryptionKeyId: params.encryptionKeyId,
+  });
+  const encryptedSession = encryptSecret(
+    params.rawSessionString,
+    keyring.key,
+    keyring.keyId,
+  );
   const repo = new TelegramAccountRepository(conn);
   const saved = await repo.createReplacingActive({
     userId: params.userId,
     encryptedSession,
     telegramUserId: params.telegramUserId ?? null,
-    telegramUsername: params.telegramUsername ?? null,
-    telegramFirstName: params.telegramFirstName ?? null,
+    telegramUsername: null,
+    telegramFirstName: null,
   });
 
   if (!saved) {
@@ -95,7 +122,6 @@ export async function saveEncryptedTelegramAccount(
     ipAddress: params.ipAddress,
     details: {
       telegramUserId: params.telegramUserId ?? null,
-      telegramUsername: params.telegramUsername ?? null,
     },
   });
 
@@ -108,6 +134,8 @@ export async function getAuthorizedDecryptedSession(
     accountId: string;
     userId: string;
     encryptionKey?: string;
+    encryptionKeyId?: string;
+    previousKeys?: Array<string | EncryptionKeyEntry>;
   },
 ): Promise<{
   account: SafeTelegramAccountSummary;
@@ -142,10 +170,18 @@ export async function getAuthorizedDecryptedSession(
     );
   }
 
-  const key = getEncryptionKey(params.encryptionKey);
-  let sessionString = '';
+  const keyring = getKeyring({
+    encryptionKey: params.encryptionKey,
+    encryptionKeyId: params.encryptionKeyId,
+    previousKeys: params.previousKeys,
+  });
+
+  let decrypted;
   try {
-    sessionString = decryptSecret(row.encryptedSession, key);
+    decrypted = decryptSecretWithMeta(row.encryptedSession, keyring.key, {
+      primaryKeyId: keyring.keyId,
+      previousKeys: keyring.previousKeys,
+    });
   } catch {
     await repo.updateConnectionValidation({
       accountId: row.id,
@@ -159,6 +195,7 @@ export async function getAuthorizedDecryptedSession(
     );
   }
 
+  const sessionString = decrypted.plaintext;
   if (!sessionString) {
     await repo.updateConnectionValidation({
       accountId: row.id,
@@ -170,6 +207,20 @@ export async function getAuthorizedDecryptedSession(
       'Stored Telegram session payload is invalid.',
       500,
     );
+  }
+
+  // Upgrade legacy v1 payloads or rotated previous-key ciphertexts onto the active key
+  if (decrypted.needsReencryption) {
+    try {
+      const upgraded = encryptSecret(sessionString, keyring.key, keyring.keyId);
+      await repo.updateEncryptedSession({
+        accountId: row.id,
+        userId: params.userId,
+        encryptedSession: upgraded,
+      });
+    } catch {
+      // Non-fatal: active decrypted session can still proceed safely
+    }
   }
 
   const [safeSummary] = (await repo.listByUser(params.userId)).filter(
@@ -197,7 +248,9 @@ export async function updateAccountLastConnected(
     userId,
     connectionStatus: 'connected',
     lastError: null,
-    profile,
+    profile: profile?.telegramUserId !== undefined
+      ? { telegramUserId: profile.telegramUserId }
+      : undefined,
   });
 }
 
@@ -211,7 +264,21 @@ export async function recordAccountConnectionError(
     accountId,
     userId,
     connectionStatus: 'error',
-    lastError: errorMessage,
+    lastError: redactSensitiveText(errorMessage),
+  });
+}
+
+export async function updateAccountRateLimited(
+  conn: DatabaseConnection,
+  accountId: string,
+  userId: string,
+  errorMessage: string,
+): Promise<void> {
+  await new TelegramAccountRepository(conn).updateConnectionValidation({
+    accountId,
+    userId,
+    connectionStatus: 'rate_limited',
+    lastError: redactSensitiveText(errorMessage),
   });
 }
 
@@ -227,11 +294,12 @@ export async function revokeTelegramAccountSession(
   },
 ): Promise<boolean> {
   const targetStatus = params.status ?? 'revoked';
+  const safeReason = redactSensitiveText(params.reason);
   const existing = await new TelegramAccountRepository(conn).revokeAccount({
     accountId: params.accountId,
     userId: params.userId,
     status: targetStatus,
-    reason: params.reason,
+    reason: safeReason,
   });
 
   if (!existing) {
@@ -246,7 +314,7 @@ export async function revokeTelegramAccountSession(
     ipAddress: params.ipAddress,
     details: {
       targetUserId: existing.userId,
-      reason: params.reason,
+      reason: safeReason,
     },
   });
 
@@ -255,7 +323,7 @@ export async function revokeTelegramAccountSession(
     severity: targetStatus === 'revoked' ? 'warning' : 'info',
     ipAddress: params.ipAddress,
     userId: existing.userId,
-    details: { accountId: existing.id, reason: params.reason },
+    details: { accountId: existing.id, reason: safeReason },
   });
 
   return true;
@@ -299,9 +367,13 @@ export async function createMtprotoAuthChallenge(
     isCodeViaApp: boolean;
     ttlMs?: number;
     encryptionKey?: string;
+    encryptionKeyId?: string;
   },
 ): Promise<{ challengeId: string; expiresAt: number }> {
-  const key = getEncryptionKey(params.encryptionKey);
+  const keyring = getKeyring({
+    encryptionKey: params.encryptionKey,
+    encryptionKeyId: params.encryptionKeyId,
+  });
   const now = Date.now();
   const expiresAt = now + (params.ttlMs ?? 5 * 60 * 1000);
   const challengeId = generateId('mtc');
@@ -310,13 +382,18 @@ export async function createMtprotoAuthChallenge(
     .delete(telegramMtprotoChallenges)
     .where(eq(telegramMtprotoChallenges.userId, params.userId));
 
-  const encryptedTempSession = encryptSecret(params.tempSessionString, key);
+  const encryptedTempSession = encryptSecret(
+    params.tempSessionString,
+    keyring.key,
+    keyring.keyId,
+  );
   const encryptedPhoneHashPayload = encryptSecret(
     JSON.stringify({
       phoneNumber: params.phoneNumber,
       phoneCodeHash: params.phoneCodeHash,
     }),
-    key,
+    keyring.key,
+    keyring.keyId,
   );
 
   await conn.db.insert(telegramMtprotoChallenges).values({
@@ -339,6 +416,8 @@ export async function consumeMtprotoAuthChallenge(
     challengeId: string;
     userId: string;
     encryptionKey?: string;
+    encryptionKeyId?: string;
+    previousKeys?: Array<string | EncryptionKeyEntry>;
   },
 ): Promise<{
   tempSessionString: string;
@@ -389,15 +468,42 @@ export async function consumeMtprotoAuthChallenge(
     throw new MtprotoSessionError('Verification challenge already consumed.', 409);
   }
 
-  const key = getEncryptionKey(params.encryptionKey);
-  const tempSessionString = row.encryptedTempSession
-    ? decryptSecret(row.encryptedTempSession, key)
-    : '';
-  const payloadRaw = decryptSecret(row.encryptedPhoneHashPayload, key);
-  const parsed = JSON.parse(payloadRaw) as {
-    phoneNumber: string;
-    phoneCodeHash: string;
-  };
+  const keyring = getKeyring({
+    encryptionKey: params.encryptionKey,
+    encryptionKeyId: params.encryptionKeyId,
+    previousKeys: params.previousKeys,
+  });
+
+  let tempSessionString = '';
+  let parsed: { phoneNumber: string; phoneCodeHash: string };
+  try {
+    tempSessionString = row.encryptedTempSession
+      ? decryptSecretWithMeta(row.encryptedTempSession, keyring.key, {
+          primaryKeyId: keyring.keyId,
+          previousKeys: keyring.previousKeys,
+        }).plaintext
+      : '';
+    const payloadRaw = decryptSecretWithMeta(
+      row.encryptedPhoneHashPayload,
+      keyring.key,
+      {
+        primaryKeyId: keyring.keyId,
+        previousKeys: keyring.previousKeys,
+      },
+    ).plaintext;
+    parsed = JSON.parse(payloadRaw) as {
+      phoneNumber: string;
+      phoneCodeHash: string;
+    };
+  } catch {
+    await conn.db
+      .delete(telegramMtprotoChallenges)
+      .where(eq(telegramMtprotoChallenges.id, row.id));
+    throw new MtprotoSessionError(
+      'Verification challenge could not be decrypted. Start authorization again.',
+      500,
+    );
+  }
 
   await conn.db
     .delete(telegramMtprotoChallenges)

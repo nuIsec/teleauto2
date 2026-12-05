@@ -721,13 +721,8 @@ export function UserDashboardApp() {
         </div>
       )}
 
-      {/* 4. Add Members / Invitation Campaigns */}
-      {activeNav === 'campaigns' && (
-        <AddMembersSection
-          files={files}
-          onFilesUpdated={() => void loadWorkspaceData()}
-        />
-      )}
+      {/* 4. Add Members / Direct Member Addition */}
+      {activeNav === 'campaigns' && <AddMembersSection />}
 
       {/* 5. My Files */}
       {activeNav === 'files' && (

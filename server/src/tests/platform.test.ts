@@ -181,7 +181,7 @@ test('CSV exporter produces strict UTF-8 numeric-only ids.csv without duplicates
   assert.equal(result.rejectedCount, 2);
   assert.equal(
     result.csv,
-    '8042749507\n3972539151\n5396815149\n1573503790\n',
+    'Id\n8042749507\n3972539151\n5396815149\n1573503790\n',
   );
 });
 

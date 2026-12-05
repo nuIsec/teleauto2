@@ -157,8 +157,6 @@ export class ParticipantRetrievalService {
         const normalized = normalizeParticipantBatch(
           rawAdmins.map((a) => ({
             id: a.id,
-            username: a.username,
-            firstName: a.firstName,
             role: a.status,
           })),
           'bot_api',

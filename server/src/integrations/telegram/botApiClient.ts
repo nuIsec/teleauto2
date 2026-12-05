@@ -3,6 +3,7 @@ import { loadConfig } from '../../config/env.ts';
 import { generateId, type DatabaseConnection } from '../../database/index.ts';
 import { platformSettings, telegramApiLogs } from '../../database/schema.ts';
 import { decryptSecret } from '../../utils/crypto.ts';
+import { redactSensitiveText } from '../../utils/errors.ts';
 import {
   normalizeTelegramChatId,
   normalizeTelegramUserId,
@@ -67,8 +68,6 @@ export interface TelegramBotMe {
 
 export interface CommunityAdministratorRecord {
   id: string;
-  username: string | null;
-  firstName: string;
   status: string;
 }
 
@@ -104,14 +103,41 @@ export async function resolveTelegramCredentials(
     .where(eq(platformSettings.id, 'default'))
     .limit(1);
 
-  const botToken = settings?.telegramBotTokenEnc
-    ? decryptSecret(settings.telegramBotTokenEnc, cfg.encryptionKey)
-    : '';
-  const webhookSecret =
-    cfg.telegramWebhookSecret ||
-    (settings?.telegramWebhookSecretEnc
-      ? decryptSecret(settings.telegramWebhookSecretEnc, cfg.encryptionKey)
-      : '');
+  const decryptOptions = {
+    primaryKeyId: cfg.encryptionKeyId,
+    previousKeys: cfg.encryptionPreviousKeys,
+  };
+
+  let botToken = '';
+  if (settings?.telegramBotTokenEnc) {
+    try {
+      botToken = decryptSecret(
+        settings.telegramBotTokenEnc,
+        cfg.encryptionKey,
+        decryptOptions,
+      );
+    } catch {
+      throw new TelegramServiceError(
+        'Stored Telegram Bot API token could not be decrypted with the active server encryption key.',
+        500,
+        undefined,
+        'BOT_TOKEN_DECRYPTION_FAILED',
+      );
+    }
+  }
+
+  let webhookSecret = cfg.telegramWebhookSecret;
+  if (!webhookSecret && settings?.telegramWebhookSecretEnc) {
+    try {
+      webhookSecret = decryptSecret(
+        settings.telegramWebhookSecretEnc,
+        cfg.encryptionKey,
+        decryptOptions,
+      );
+    } catch {
+      webhookSecret = '';
+    }
+  }
 
   return { botToken, webhookSecret };
 }
@@ -179,7 +205,9 @@ export class TelegramBotClient {
         chatRef: context.chatRef ?? null,
         ok: Boolean(body.ok),
         httpStatus,
-        errorDescription: body.ok ? null : body.description || 'Unknown error',
+        errorDescription: body.ok
+          ? null
+          : redactSensitiveText(body.description || 'Unknown error'),
         durationMs,
         createdAt: Date.now(),
       });
@@ -199,11 +227,12 @@ export class TelegramBotClient {
         throw err;
       }
       const isTimeout = err instanceof Error && err.name === 'TimeoutError';
-      const message = isTimeout
+      const rawMessage = isTimeout
         ? 'Telegram Bot API request timed out.'
         : err instanceof Error
           ? err.message
           : 'Network error calling Telegram API';
+      const safeMessage = redactSensitiveText(rawMessage);
 
       await this.conn.db.insert(telegramApiLogs).values({
         id: generateId('tlog'),
@@ -212,12 +241,12 @@ export class TelegramBotClient {
         chatRef: context.chatRef ?? null,
         ok: false,
         httpStatus,
-        errorDescription: message,
+        errorDescription: safeMessage,
         durationMs: Date.now() - started,
         createdAt: Date.now(),
       });
       throw new TelegramServiceError(
-        message,
+        safeMessage,
         isTimeout ? 504 : 502,
         undefined,
         isTimeout ? 'TELEGRAM_TIMEOUT' : 'TELEGRAM_NETWORK_ERROR',
@@ -308,8 +337,6 @@ export class TelegramBotClient {
           if (!safeId) continue;
           normalizedAdmins.push({
             id: safeId,
-            username: a.user.username ? `@${a.user.username}` : null,
-            firstName: a.user.first_name || 'Administrator',
             status: a.status,
           });
         }

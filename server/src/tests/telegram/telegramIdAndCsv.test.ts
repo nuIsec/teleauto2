@@ -72,14 +72,14 @@ test('CSV parser and exporter handle empty, single, large, duplicate, and exact-
   // Empty
   const emptyRes = formatIdsCsv([]);
   assert.equal(emptyRes.exportedCount, 0);
-  assert.equal(emptyRes.csv, '');
+  assert.equal(emptyRes.csv, 'Id\n');
 
   // Single exact large ID
   const singleRes = formatIdsCsv(['90071992547409931']);
   assert.equal(singleRes.exportedCount, 1);
-  assert.equal(singleRes.csv, '90071992547409931\n');
+  assert.equal(singleRes.csv, 'Id\n90071992547409931\n');
 
-  // Large batch streaming export (5000 records)
+  // Large batch streaming export (5000 records) ignores structured/BOM options
   const batch = Array.from({ length: 5000 }, (_, i) => ({
     telegramUserId: `9007199254741${String(1000 + i)}`,
     username: i === 0 ? '@unicode_user' : null,
@@ -102,18 +102,25 @@ test('CSV parser and exporter handle empty, single, large, duplicate, and exact-
   assert.equal(streamStats.jobId, 'rjob_test1');
 
   const fullOutput = streamedChunks.join('');
-  assert.ok(fullOutput.startsWith('\uFEFFtelegram_user_id,username,first_name,role,retrieval_source\n'));
-  assert.ok(fullOutput.includes('90071992547411000'));
-  assert.ok(fullOutput.includes('"Иван, ""Dev"""'));
-  assert.ok(fullOutput.includes('"\'=HYPERLINK(""bad"")"'));
+  assert.equal(fullOutput.startsWith('Id\n'), true);
+  assert.equal(fullOutput.startsWith('\uFEFF'), false);
+  assert.equal(fullOutput.includes('90071992547411000'), true);
+  assert.equal(fullOutput.includes('@unicode_user'), false);
+  assert.equal(fullOutput.includes('Иван'), false);
+  assert.equal(fullOutput.includes('administrator'), false);
+  assert.equal(fullOutput.includes('mtproto'), false);
 
-  // Structured CSV helper deduplicates duplicates cleanly
+  // CSV helper deduplicates duplicates cleanly and outputs Id column only
   const structuredDup = formatParticipantsCsv([
     ...batch.slice(0, 3),
     batch[0],
   ]);
   assert.equal(structuredDup.stats.exportedCount, 3);
   assert.equal(structuredDup.stats.duplicateCount, 1);
+  assert.equal(
+    structuredDup.csv,
+    'Id\n90071992547411000\n90071992547411001\n90071992547411002\n',
+  );
 
   // parseCsvIdentifiers preserves large exact IDs
   const parsedCsv = parseCsvIdentifiers('id\n90071992547409931\n90071992547409931\n=BAD\n');

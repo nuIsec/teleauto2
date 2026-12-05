@@ -16,6 +16,7 @@ import {
   revokeTelegramAccountSession,
   saveEncryptedTelegramAccount,
   updateAccountLastConnected,
+  updateAccountRateLimited,
   type SafeTelegramAccountSummary,
 } from '../../services/telegram/telegramSessionService.ts';
 import { logAudit } from '../../services/securityService.ts';
@@ -25,11 +26,13 @@ import {
   toBotApiChannelChatId,
 } from '../../utils/telegramId.ts';
 import {
+  classifyTelegramDirectAddError,
   mapTelegramMtprotoError,
   MtprotoServiceError,
+  type DirectAddOutcome,
 } from './telegramErrors.ts';
 
-export { MtprotoServiceError, mapTelegramMtprotoError };
+export { MtprotoServiceError, mapTelegramMtprotoError, type DirectAddOutcome };
 
 export interface MtprotoCredentials {
   apiId: number;
@@ -39,15 +42,27 @@ export interface MtprotoCredentials {
 
 export interface MtprotoProfileInfo {
   telegramUserId: string;
-  telegramUsername: string | null;
-  telegramFirstName: string | null;
 }
 
 export interface MtprotoParticipantRawRecord {
   id: string;
-  username: string | null;
-  firstName: string | null;
   role: 'creator' | 'administrator' | 'member';
+}
+
+export interface MtprotoAccountPermission {
+  canAddMembers: boolean;
+  role: 'creator' | 'administrator' | 'member' | 'non_member' | 'unknown';
+  reason: string | null;
+}
+
+export interface DirectAddMemberResult {
+  userId: string;
+  outcome: DirectAddOutcome;
+  code: string;
+  message: string;
+  retryAfterSeconds?: number;
+  pauseCampaign?: boolean;
+  fatalForCampaign?: boolean;
 }
 
 export interface MtprotoCommunityInspection {
@@ -61,6 +76,7 @@ export interface MtprotoCommunityInspection {
   canViewParticipants: boolean | null;
   participantsHidden: boolean | null;
   administrators: MtprotoParticipantRawRecord[] | null;
+  accountPermission?: MtprotoAccountPermission;
 }
 
 export interface MtprotoParticipantsPageResult {
@@ -95,6 +111,10 @@ export interface MtprotoClientLike {
     offset: number;
     limit: number;
   }): Promise<MtprotoParticipantsPageResult>;
+  addMemberToCommunity?(params: {
+    target: string;
+    telegramUserId: string;
+  }): Promise<DirectAddMemberResult>;
 }
 
 export type MtprotoClientFactory = (params: {
@@ -177,13 +197,9 @@ class SilentMtprotoLogger extends Logger {
 function extractProfile(user: unknown): MtprotoProfileInfo {
   const u = (user ?? {}) as {
     id?: { toString(): string } | number | string | bigint;
-    username?: string;
-    firstName?: string;
   };
   return {
     telegramUserId: bigIntLikeToString(u.id) ?? '',
-    telegramUsername: u.username ? `@${u.username}` : null,
-    telegramFirstName: u.firstName || null,
   };
 }
 
@@ -220,18 +236,7 @@ function extractGramJsParticipantUserId(p: unknown): string | null {
   return null;
 }
 
-function normalizeUsersLookup(usersList: Api.TypeUser[]): Map<string, Api.User> {
-  const map = new Map<string, Api.User>();
-  for (const u of usersList) {
-    if (u instanceof Api.User) {
-      const safeId = normalizeTelegramUserId(bigIntLikeToString(u.id));
-      if (safeId) {
-        map.set(safeId, u);
-      }
-    }
-  }
-  return map;
-}
+// Intentionally only extracts numeric IDs and member roles; personal profile metadata is never stored.
 
 export function defaultMtprotoClientFactory(params: {
   sessionString: string;
@@ -325,22 +330,115 @@ export function defaultMtprotoClientFactory(params: {
             }),
           );
           if (adminRes instanceof Api.channels.ChannelParticipants) {
-            const usersMap = normalizeUsersLookup(adminRes.users);
             admins = [];
             for (const p of adminRes.participants) {
               const uid = extractGramJsParticipantUserId(p);
               if (!uid) continue;
-              const user = usersMap.get(uid);
               admins.push({
                 id: uid,
-                username: user?.username ? `@${user.username}` : null,
-                firstName: user?.firstName || null,
                 role: mapGramJsParticipantRole(p),
               });
             }
           }
         } catch {
           admins = null;
+        }
+
+        let accountPermission: MtprotoAccountPermission;
+        if (entity.creator) {
+          accountPermission = {
+            canAddMembers: true,
+            role: 'creator',
+            reason: null,
+          };
+        } else if (entity.left) {
+          accountPermission = {
+            canAddMembers: false,
+            role: 'non_member',
+            reason: 'Selected Telegram account is not a member of this community.',
+          };
+        } else {
+          try {
+            const selfPartRes = await client.invoke(
+              new Api.channels.GetParticipant({
+                channel: entity,
+                participant: new Api.InputPeerSelf(),
+              }),
+            );
+            const p = selfPartRes.participant;
+            if (p instanceof Api.ChannelParticipantCreator) {
+              accountPermission = {
+                canAddMembers: true,
+                role: 'creator',
+                reason: null,
+              };
+            } else if (p instanceof Api.ChannelParticipantAdmin) {
+              const allowed = Boolean(p.adminRights?.inviteUsers);
+              accountPermission = {
+                canAddMembers: allowed,
+                role: 'administrator',
+                reason: allowed
+                  ? null
+                  : 'Administrator role on this account lacks Add Members (inviteUsers) permission.',
+              };
+            } else if (p instanceof Api.ChannelParticipantBanned) {
+              accountPermission = {
+                canAddMembers: false,
+                role: 'member',
+                reason: 'Selected Telegram account is restricted in this community.',
+              };
+            } else if (!entity.megagroup) {
+              accountPermission = {
+                canAddMembers: false,
+                role: 'member',
+                reason:
+                  'Broadcast channels require administrator rights with Add Members permission.',
+              };
+            } else if (entity.defaultBannedRights?.inviteUsers) {
+              accountPermission = {
+                canAddMembers: false,
+                role: 'member',
+                reason:
+                  'Community settings restrict direct member addition to administrators.',
+              };
+            } else {
+              accountPermission = {
+                canAddMembers: true,
+                role: 'member',
+                reason: null,
+              };
+            }
+          } catch (permErr) {
+            const msg =
+              permErr instanceof Error ? permErr.message.toUpperCase() : '';
+            if (msg.includes('USER_NOT_PARTICIPANT')) {
+              accountPermission = {
+                canAddMembers: false,
+                role: 'non_member',
+                reason:
+                  'Selected Telegram account must be a member or administrator of this community.',
+              };
+            } else if (entity.adminRights?.inviteUsers) {
+              accountPermission = {
+                canAddMembers: true,
+                role: 'administrator',
+                reason: null,
+              };
+            } else if (entity.megagroup && !entity.defaultBannedRights?.inviteUsers) {
+              accountPermission = {
+                canAddMembers: true,
+                role: 'member',
+                reason: null,
+              };
+            } else {
+              accountPermission = {
+                canAddMembers: false,
+                role: 'unknown',
+                reason:
+                  'Could not verify Add Members permissions for the selected account.',
+              };
+            }
+          }
         }
 
         const botChatId = toBotApiChannelChatId(entity.id) || `-${String(entity.id)}`;
@@ -355,6 +453,7 @@ export function defaultMtprotoClientFactory(params: {
           canViewParticipants,
           participantsHidden,
           administrators: admins,
+          accountPermission,
         };
       }
 
@@ -363,7 +462,6 @@ export function defaultMtprotoClientFactory(params: {
           new Api.messages.GetFullChat({ chatId: entity.id }),
         );
         const fullChat = fullRes.fullChat;
-        const usersMap = normalizeUsersLookup(fullRes.users);
         const admins: MtprotoParticipantRawRecord[] = [];
         let memberCount: number | null = entity.participantsCount ?? null;
 
@@ -377,14 +475,50 @@ export function defaultMtprotoClientFactory(params: {
             if (role !== 'creator' && role !== 'administrator') continue;
             const uid = extractGramJsParticipantUserId(p);
             if (!uid) continue;
-            const u = usersMap.get(uid);
             admins.push({
               id: uid,
-              username: u?.username ? `@${u.username}` : null,
-              firstName: u?.firstName || null,
               role,
             });
           }
+        }
+
+        let accountPermission: MtprotoAccountPermission;
+        if (entity.deactivated) {
+          accountPermission = {
+            canAddMembers: false,
+            role: 'unknown',
+            reason: 'This Telegram group has been deactivated.',
+          };
+        } else if (entity.left) {
+          accountPermission = {
+            canAddMembers: false,
+            role: 'non_member',
+            reason: 'Selected Telegram account is not a member of this group.',
+          };
+        } else if (entity.creator) {
+          accountPermission = {
+            canAddMembers: true,
+            role: 'creator',
+            reason: null,
+          };
+        } else if (entity.adminRights) {
+          const allowed = entity.adminRights.inviteUsers !== false;
+          accountPermission = {
+            canAddMembers: allowed,
+            role: 'administrator',
+            reason: allowed
+              ? null
+              : 'Administrator role on this account lacks Add Members permission.',
+          };
+        } else {
+          const restricted = Boolean(entity.defaultBannedRights?.inviteUsers);
+          accountPermission = {
+            canAddMembers: !restricted,
+            role: 'member',
+            reason: restricted
+              ? 'Group settings restrict member addition to administrators.'
+              : null,
+          };
         }
 
         return {
@@ -401,6 +535,7 @@ export function defaultMtprotoClientFactory(params: {
           canViewParticipants: true,
           participantsHidden: false,
           administrators: admins.length > 0 ? admins : null,
+          accountPermission,
         };
       }
 
@@ -440,16 +575,12 @@ export function defaultMtprotoClientFactory(params: {
           };
         }
 
-        const usersMap = normalizeUsersLookup(res.users);
         const list: MtprotoParticipantRawRecord[] = [];
         for (const p of res.participants) {
           const uid = extractGramJsParticipantUserId(p);
           if (!uid) continue;
-          const user = usersMap.get(uid);
           list.push({
             id: uid,
-            username: user?.username ? `@${user.username}` : null,
-            firstName: user?.firstName || null,
             role: mapGramJsParticipantRole(p),
           });
         }
@@ -482,7 +613,6 @@ export function defaultMtprotoClientFactory(params: {
           new Api.messages.GetFullChat({ chatId: entity.id }),
         );
         const fullChat = fullRes.fullChat;
-        const usersMap = normalizeUsersLookup(fullRes.users);
         const list: MtprotoParticipantRawRecord[] = [];
 
         if (
@@ -494,11 +624,8 @@ export function defaultMtprotoClientFactory(params: {
             if (filter === 'admins' && role === 'member') continue;
             const uid = extractGramJsParticipantUserId(p);
             if (!uid) continue;
-            const u = usersMap.get(uid);
             list.push({
               id: uid,
-              username: u?.username ? `@${u.username}` : null,
-              firstName: u?.firstName || null,
               role,
             });
           }
@@ -518,6 +645,107 @@ export function defaultMtprotoClientFactory(params: {
         'UNSUPPORTED_ENTITY',
       );
     },
+    async addMemberToCommunity({ target, telegramUserId }) {
+      const safeUserId = normalizeTelegramUserId(telegramUserId);
+      if (!safeUserId) {
+        return {
+          userId: String(telegramUserId),
+          outcome: 'not_eligible',
+          code: 'USER_ID_INVALID',
+          message: 'Invalid numeric Telegram user ID.',
+        };
+      }
+
+      try {
+        const entity = await resolveEntityTarget(target);
+        let userInputEntity: Api.TypeEntityLike;
+        try {
+          userInputEntity = await client.getInputEntity(bigInt(safeUserId));
+        } catch (resolveErr) {
+          const classified = classifyTelegramDirectAddError(resolveErr);
+          return {
+            userId: safeUserId,
+            outcome: classified.outcome,
+            code: classified.code,
+            message: classified.message,
+            retryAfterSeconds: classified.retryAfterSeconds,
+            pauseCampaign: classified.pauseCampaign,
+            fatalForCampaign: classified.fatalForCampaign,
+          };
+        }
+
+        let result: Api.messages.TypeInvitedUsers;
+        if (entity instanceof Api.Channel) {
+          result = await client.invoke(
+            new Api.channels.InviteToChannel({
+              channel: entity,
+              users: [userInputEntity],
+            }),
+          );
+        } else if (entity instanceof Api.Chat) {
+          result = await client.invoke(
+            new Api.messages.AddChatUser({
+              chatId: entity.id,
+              userId: userInputEntity,
+              fwdLimit: 0,
+            }),
+          );
+        } else {
+          return {
+            userId: safeUserId,
+            outcome: 'failed',
+            code: 'UNSUPPORTED_ENTITY',
+            message: 'Destination is not a supported Telegram group or channel.',
+            fatalForCampaign: true,
+          };
+        }
+
+        if (
+          result instanceof Api.messages.InvitedUsers &&
+          Array.isArray(result.missingInvitees) &&
+          result.missingInvitees.length > 0
+        ) {
+          const missed = result.missingInvitees.find(
+            (m) => bigIntLikeToString(m.userId) === safeUserId,
+          );
+          if (missed) {
+            if (missed.premiumWouldAllowInvite || missed.premiumRequiredForPm) {
+              return {
+                userId: safeUserId,
+                outcome: 'skipped_privacy',
+                code: 'USER_PRIVACY_RESTRICTED',
+                message:
+                  'Skipped due to Telegram user privacy or invitation restrictions.',
+              };
+            }
+            return {
+              userId: safeUserId,
+              outcome: 'not_eligible',
+              code: 'INVITE_MISSING_INVITEE',
+              message: 'User is not eligible for direct addition by Telegram.',
+            };
+          }
+        }
+
+        return {
+          userId: safeUserId,
+          outcome: 'added',
+          code: 'ADDED',
+          message: 'Member directly added via Telegram.',
+        };
+      } catch (err) {
+        const classified = classifyTelegramDirectAddError(err);
+        return {
+          userId: safeUserId,
+          outcome: classified.outcome,
+          code: classified.code,
+          message: classified.message,
+          retryAfterSeconds: classified.retryAfterSeconds,
+          pauseCampaign: classified.pauseCampaign,
+          fatalForCampaign: classified.fatalForCampaign,
+        };
+      }
+    },
   };
 }
 
@@ -531,6 +759,7 @@ export class MtprotoClientManager {
   };
   private readonly activeClients = new Map<string, MtprotoClientLike>();
   private readonly pendingInits = new Map<string, Promise<MtprotoClientLike>>();
+  private readonly accountOperationLocks = new Map<string, Promise<void>>();
 
   constructor(
     conn: DatabaseConnection,
@@ -756,6 +985,114 @@ export class MtprotoClientManager {
     }
   }
 
+  private async withAccountLock<T>(
+    accountId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.accountOperationLocks.get(accountId) ?? Promise.resolve();
+    let releaseCurrent!: () => void;
+    const currentGate = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    const chained = previous.then(() => currentGate, () => currentGate);
+    this.accountOperationLocks.set(accountId, chained);
+
+    await previous.catch(() => {
+      // ignore previous failure so lock never wedges
+    });
+
+    try {
+      return await operation();
+    } finally {
+      releaseCurrent();
+      if (this.accountOperationLocks.get(accountId) === chained) {
+        this.accountOperationLocks.delete(accountId);
+      }
+    }
+  }
+
+  async addMemberToCommunityWithAccount(params: {
+    userId: string;
+    accountId: string;
+    target: string;
+    telegramUserId: string;
+  }): Promise<DirectAddMemberResult> {
+    return this.withAccountLock(params.accountId, async () => {
+      const creds = this.getCredentials();
+      try {
+        const client = await this.getClientForAccount({
+          userId: params.userId,
+          accountId: params.accountId,
+        });
+        if (!client.addMemberToCommunity) {
+          throw new MtprotoServiceError(
+            'Direct member addition is unavailable for this MTProto client.',
+            501,
+            'UNSUPPORTED_OPERATION',
+          );
+        }
+
+        const res = await withTimeout(
+          client.addMemberToCommunity({
+            target: params.target,
+            telegramUserId: params.telegramUserId,
+          }),
+          creds.timeoutMs,
+        );
+
+        if (res.code === 'SESSION_REVOKED') {
+          await this.evictClient(params.userId, params.accountId);
+          await revokeTelegramAccountSession(this.conn, {
+            accountId: params.accountId,
+            userId: params.userId,
+            actorUserId: params.userId,
+            reason: 'Session revoked during direct member addition',
+            status: 'revoked',
+          });
+        } else if (res.outcome === 'rate_limited') {
+          await updateAccountRateLimited(
+            this.conn,
+            params.accountId,
+            params.userId,
+            res.message,
+          );
+        } else if (res.outcome !== 'failed' && !res.fatalForCampaign) {
+          await updateAccountLastConnected(this.conn, params.accountId, params.userId);
+        }
+
+        return res;
+      } catch (err) {
+        const classified = classifyTelegramDirectAddError(err);
+        if (classified.sessionRevoked) {
+          await this.evictClient(params.userId, params.accountId);
+          await revokeTelegramAccountSession(this.conn, {
+            accountId: params.accountId,
+            userId: params.userId,
+            actorUserId: params.userId,
+            reason: 'Session revoked during direct member addition',
+            status: 'revoked',
+          });
+        } else if (classified.outcome === 'rate_limited') {
+          await updateAccountRateLimited(
+            this.conn,
+            params.accountId,
+            params.userId,
+            classified.message,
+          );
+        }
+        return {
+          userId: params.telegramUserId,
+          outcome: classified.outcome,
+          code: classified.code,
+          message: classified.message,
+          retryAfterSeconds: classified.retryAfterSeconds,
+          pauseCampaign: classified.pauseCampaign,
+          fatalForCampaign: classified.fatalForCampaign,
+        };
+      }
+    });
+  }
+
   async startPhoneAuthorization(params: {
     userId: string;
     phoneNumber: string;
@@ -869,8 +1206,6 @@ export class MtprotoClientManager {
         userId: params.userId,
         rawSessionString: savedSession,
         telegramUserId: profile.telegramUserId || null,
-        telegramUsername: profile.telegramUsername,
-        telegramFirstName: profile.telegramFirstName,
         ipAddress: params.ipAddress,
       });
     } catch (err) {

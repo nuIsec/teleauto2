@@ -309,3 +309,164 @@ export function mapTelegramMtprotoError(err: unknown): MtprotoServiceError {
     true,
   );
 }
+
+export type DirectAddOutcome =
+  | 'added'
+  | 'already_member'
+  | 'skipped_privacy'
+  | 'not_eligible'
+  | 'rate_limited'
+  | 'failed';
+
+export interface DirectAddErrorClassification {
+  outcome: DirectAddOutcome;
+  code: string;
+  message: string;
+  retryAfterSeconds?: number;
+  pauseCampaign?: boolean;
+  fatalForCampaign?: boolean;
+  sessionRevoked?: boolean;
+}
+
+export function classifyTelegramDirectAddError(
+  err: unknown,
+): DirectAddErrorClassification {
+  if (err instanceof MtprotoServiceError) {
+    if (err.code === 'FLOOD_WAIT') {
+      return {
+        outcome: 'rate_limited',
+        code: 'FLOOD_WAIT',
+        message: err.message,
+        retryAfterSeconds: err.retryAfterSeconds ?? 60,
+        pauseCampaign: false,
+      };
+    }
+    if (err.code === 'SESSION_REVOKED' || err.code === 'SESSION_EXPIRED') {
+      return {
+        outcome: 'failed',
+        code: err.code,
+        message: err.message,
+        fatalForCampaign: true,
+        sessionRevoked: err.code === 'SESSION_REVOKED',
+      };
+    }
+    if (
+      err.code === 'CHAT_ADMIN_REQUIRED' ||
+      err.code === 'CHANNEL_PRIVATE' ||
+      err.code === 'ACCOUNT_INACTIVE'
+    ) {
+      return {
+        outcome: 'failed',
+        code: err.code,
+        message: err.message,
+        fatalForCampaign: true,
+      };
+    }
+  }
+
+  const { rawCode, floodWaitSeconds } = extractTelegramErrorRaw(err);
+  const upper = rawCode.toUpperCase();
+
+  if (
+    upper.includes('AUTH_KEY_UNREGISTERED') ||
+    upper.includes('SESSION_REVOKED') ||
+    upper.includes('SESSION_EXPIRED') ||
+    upper.includes('USER_DEACTIVATED')
+  ) {
+    return {
+      outcome: 'failed',
+      code: 'SESSION_REVOKED',
+      message: 'The selected Telegram account session is revoked or expired.',
+      fatalForCampaign: true,
+      sessionRevoked: true,
+    };
+  }
+
+  if (upper.includes('USER_ALREADY_PARTICIPANT')) {
+    return {
+      outcome: 'already_member',
+      code: 'USER_ALREADY_PARTICIPANT',
+      message: 'User is already a member of the destination community.',
+    };
+  }
+
+  if (upper.includes('USER_PRIVACY_RESTRICTED')) {
+    return {
+      outcome: 'skipped_privacy',
+      code: 'USER_PRIVACY_RESTRICTED',
+      message: 'Skipped due to the user’s Telegram privacy settings.',
+    };
+  }
+
+  if (upper.includes('PEER_FLOOD')) {
+    return {
+      outcome: 'rate_limited',
+      code: 'PEER_FLOOD',
+      message:
+        'Telegram temporarily restricted direct invitations for this account (PEER_FLOOD).',
+      retryAfterSeconds: 900,
+      pauseCampaign: true,
+    };
+  }
+
+  if (upper.includes('FLOOD_WAIT') || upper.includes('SLOWMODE_WAIT')) {
+    const waitSec = floodWaitSeconds ?? 60;
+    return {
+      outcome: 'rate_limited',
+      code: 'FLOOD_WAIT',
+      message: `Telegram requested a ${waitSec}s cooldown before continuing.`,
+      retryAfterSeconds: waitSec,
+      pauseCampaign: false,
+    };
+  }
+
+  if (
+    upper.includes('USER_NOT_MUTUAL_CONTACT') ||
+    upper.includes('USER_CHANNELS_TOO_MUCH') ||
+    upper.includes('USERS_TOO_MUCH') ||
+    upper.includes('USER_KICKED') ||
+    upper.includes('USER_BANNED_IN_CHANNEL') ||
+    upper.includes('USER_IS_BLOCKED') ||
+    upper.includes('INPUT_USER_DEACTIVATED') ||
+    upper.includes('USER_ID_INVALID') ||
+    upper.includes('PEER_ID_INVALID') ||
+    upper.includes('BOT_GROUPS_BLOCKED') ||
+    upper.includes('USER_BOT') ||
+    upper.includes('COULD NOT FIND THE INPUT ENTITY')
+  ) {
+    return {
+      outcome: 'not_eligible',
+      code: upper.includes('COULD NOT FIND THE INPUT ENTITY')
+        ? 'PEER_NOT_ACCESSIBLE'
+        : upper.split(/[\s:]+/)[0] || 'NOT_ELIGIBLE',
+      message:
+        'User is not eligible or not accessible for direct addition with this account.',
+    };
+  }
+
+  if (
+    upper.includes('CHAT_ADMIN_REQUIRED') ||
+    upper.includes('CHAT_WRITE_FORBIDDEN') ||
+    upper.includes('CHANNEL_PRIVATE') ||
+    upper.includes('CHANNEL_INVALID') ||
+    upper.includes('USER_NOT_PARTICIPANT') ||
+    upper.includes('CHAT_RESTRICTED')
+  ) {
+    return {
+      outcome: 'failed',
+      code: upper.split(/[\s:]+/)[0] || 'PERMISSION_DENIED',
+      message:
+        'The selected Telegram account lacks permissions in the destination community.',
+      fatalForCampaign: true,
+    };
+  }
+
+  return {
+    outcome: 'failed',
+    code: 'DIRECT_ADD_FAILED',
+    message: redactSensitiveText(
+      err instanceof Error ? err.message : 'Unable to add Telegram user directly.',
+    ),
+  };
+}
+

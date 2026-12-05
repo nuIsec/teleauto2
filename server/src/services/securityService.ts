@@ -8,6 +8,7 @@ import {
   securityEvents,
 } from '../database/schema.ts';
 import { normalizeIp } from '../utils/crypto.ts';
+import { redactSensitiveMeta } from '../utils/errors.ts';
 
 type DbLike = DatabaseConnection | { db: AppDb };
 
@@ -41,13 +42,17 @@ export async function recordLoginAttempt(
 ): Promise<void> {
   const db = resolveDb(connOrDb);
   const now = Date.now();
+  const safeReason =
+    params.failureReason != null
+      ? String(redactSensitiveMeta(params.failureReason)).slice(0, 300)
+      : null;
   await db.insert(loginAttempts).values({
     id: generateId('la'),
     email: params.email.slice(0, 255),
     ipAddress: normalizeIp(params.ipAddress),
     attemptType: params.attemptType,
     success: params.success,
-    failureReason: params.failureReason ?? null,
+    failureReason: safeReason,
     userAgent: params.userAgent ? params.userAgent.slice(0, 300) : null,
     createdAt: now,
   });
@@ -70,7 +75,9 @@ export async function logSecurityEvent(
     severity: params.severity,
     ipAddress: params.ipAddress ? normalizeIp(params.ipAddress) : null,
     userId: params.userId ?? null,
-    detailsJson: params.details ? JSON.stringify(params.details) : null,
+    detailsJson: params.details
+      ? JSON.stringify(redactSensitiveMeta(params.details))
+      : null,
     createdAt: Date.now(),
   });
 }
@@ -94,7 +101,9 @@ export async function logAudit(
     resourceType: params.resourceType,
     resourceId: params.resourceId ?? null,
     ipAddress: params.ipAddress ? normalizeIp(params.ipAddress) : null,
-    detailsJson: params.details ? JSON.stringify(params.details) : null,
+    detailsJson: params.details
+      ? JSON.stringify(redactSensitiveMeta(params.details))
+      : null,
     createdAt: Date.now(),
   });
 }

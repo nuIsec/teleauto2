@@ -46,6 +46,29 @@ function paramStr(val: string | string[] | undefined): string {
   return Array.isArray(val) ? (val[0] ?? '') : (val ?? '');
 }
 
+function parsePositiveInt(raw: unknown, fallback: number, max: number): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (!Number.isFinite(n) || n < 1) {
+    return fallback;
+  }
+  return Math.min(max, Math.floor(n));
+}
+
+function safeDecryptOptional(
+  payload: string | null | undefined,
+  cfg: ReturnType<typeof loadConfig>,
+): string {
+  if (!payload) return '';
+  try {
+    return decryptSecret(payload, cfg.encryptionKey, {
+      primaryKeyId: cfg.encryptionKeyId,
+      previousKeys: cfg.encryptionPreviousKeys,
+    });
+  } catch {
+    return '';
+  }
+}
+
 const assignSubscriptionSchema = z.object({
   planId: z.string().trim().min(1),
   status: z.enum(['active', 'expired', 'suspended', 'canceled']),
@@ -254,8 +277,8 @@ export function createAdminRouter(): Router {
   router.get('/users', async (req, res) => {
     const conn = await getDatabase();
     const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const page = Math.max(1, Number(req.query.page || 1));
-    const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize || 20)));
+    const page = parsePositiveInt(req.query.page, 1, 10000);
+    const pageSize = parsePositiveInt(req.query.pageSize, 20, 50);
     const offset = (page - 1) * pageSize;
 
     const whereClause = search
@@ -468,7 +491,7 @@ export function createAdminRouter(): Router {
           host: platform.smtpHost,
           port: platform.smtpPort,
           user: platform.smtpUser,
-          pass: decryptSecret(platform.smtpPassEnc, cfg.encryptionKey),
+          pass: safeDecryptOptional(platform.smtpPassEnc, cfg),
           from: platform.smtpFrom,
         }
       : undefined;
@@ -798,16 +821,20 @@ function formatPlanRow(p: typeof subscriptionPlans.$inferSelect) {
         maintenanceMode: d.maintenanceMode,
         allowRegistrations: d.allowRegistrations,
         telegramBotTokenEnc: d.telegramBotToken
-          ? encryptSecret(d.telegramBotToken, cfg.encryptionKey)
+          ? encryptSecret(d.telegramBotToken, cfg.encryptionKey, cfg.encryptionKeyId)
           : existing?.telegramBotTokenEnc,
         telegramWebhookSecretEnc: d.telegramWebhookSecret
-          ? encryptSecret(d.telegramWebhookSecret, cfg.encryptionKey)
+          ? encryptSecret(
+              d.telegramWebhookSecret,
+              cfg.encryptionKey,
+              cfg.encryptionKeyId,
+            )
           : existing?.telegramWebhookSecretEnc,
         smtpHost: d.smtpHost ?? existing?.smtpHost,
         smtpPort: d.smtpPort ?? existing?.smtpPort,
         smtpUser: d.smtpUser ?? existing?.smtpUser,
         smtpPassEnc: d.smtpPass
-          ? encryptSecret(d.smtpPass, cfg.encryptionKey)
+          ? encryptSecret(d.smtpPass, cfg.encryptionKey, cfg.encryptionKeyId)
           : existing?.smtpPassEnc,
         smtpFrom: d.smtpFrom ?? existing?.smtpFrom,
         updatedAt: Date.now(),

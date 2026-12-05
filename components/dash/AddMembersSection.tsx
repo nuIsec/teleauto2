@@ -1,266 +1,466 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import * as Switch from '@radix-ui/react-switch';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  FileSpreadsheet,
   Loader2,
   Pause,
   Play,
   RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   Square,
-  Trash2,
   Upload,
-  UserCheck,
-  UserX,
+  X,
 } from 'lucide-react';
 import { useToast } from '@/components/providers/ToastProvider';
-import { ApiError, apiRequest } from '@/lib/api';
+import { ApiError, apiRequest, apiRequestData, formatDateTime } from '@/lib/api';
+import {
+  isAcceptedLocalCsvFilename,
+  parseLocalIdsCsv,
+  type LocalCsvParseResult,
+} from '@/lib/localCsv';
 import type {
-  CampaignRecord,
   CommunityInfo,
-  ImportedFileSummary,
-  ImportRowPreview,
-  JoinRequestItem,
+  DirectCampaignRecord,
+  TelegramAccountSummary,
 } from './types';
 
-export function AddMembersSection({
-  files,
-  onFilesUpdated,
-}: {
-  files: ImportedFileSummary[];
-  onFilesUpdated: () => void;
-}) {
-  const { notify } = useToast();
+function formatConnectionBadge(status: TelegramAccountSummary['connectionStatus']): {
+  label: string;
+  cls: string;
+} {
+  switch (status) {
+    case 'connected':
+      return {
+        label: 'Connected',
+        cls: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+      };
+    case 'rate_limited':
+      return {
+        label: 'Rate Limited',
+        cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
+      };
+    case 'revoked':
+      return {
+        label: 'Revoked',
+        cls: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
+      };
+    case 'expired':
+      return {
+        label: 'Expired',
+        cls: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
+      };
+    case 'error':
+      return {
+        label: 'Connection Error',
+        cls: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
+      };
+    default:
+      return {
+        label: 'Disconnected',
+        cls: 'bg-zinc-200 text-zinc-700 dark:bg-white/10 dark:text-zinc-300',
+      };
+  }
+}
 
-  // Step 1: Destination
+function formatCampaignStatusBadge(status: string): string {
+  switch (status) {
+    case 'running':
+      return 'text-blue-600 dark:text-blue-400';
+    case 'completed':
+      return 'text-emerald-600 dark:text-emerald-400';
+    case 'rate_limited':
+    case 'paused':
+      return 'text-amber-600 dark:text-amber-400';
+    case 'failed':
+    case 'canceled':
+      return 'text-rose-600 dark:text-rose-400';
+    default:
+      return 'text-zinc-600 dark:text-zinc-400';
+  }
+}
+
+export function AddMembersSection() {
+  const { notify } = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Step 1: Destination Selection
   const [destUsername, setDestUsername] = useState('');
   const [validatingDest, setValidatingDest] = useState(false);
+  const [destError, setDestError] = useState<string | null>(null);
   const [destination, setDestination] = useState<CommunityInfo | null>(null);
 
-  // Step 2: CSV Upload / Select
-  const [selectedFileId, setSelectedFileId] = useState('');
-  const [uploadingCsv, setUploadingCsv] = useState(false);
-  const [uploadedFile, setUploadedFile] = useState<ImportedFileSummary | null>(
+  // Step 2: Telegram Account Selection
+  const [accounts, setAccounts] = useState<TelegramAccountSummary[]>([]);
+  const [loadingAccounts, setLoadingAccounts] = useState(true);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+
+  // Step 3: Local CSV Upload (Browser-only, never uploaded to server)
+  const [readingCsv, setReadingCsv] = useState(false);
+  const [localCsvName, setLocalCsvName] = useState<string | null>(null);
+  const [localCsvResult, setLocalCsvResult] = useState<LocalCsvParseResult | null>(
     null,
   );
-  const [previewRows, setPreviewRows] = useState<ImportRowPreview[]>([]);
 
-  // Step 3: Campaign Config
+  // Step 4: Direct Addition Config
   const [campaignName, setCampaignName] = useState('');
-  const [messageTemplate, setMessageTemplate] = useState(
-    'You are invited to request access to our Telegram community.',
-  );
   const [delaySeconds, setDelaySeconds] = useState(3);
   const [maxSize, setMaxSize] = useState(50);
-  const [createsJoinRequest, setCreatesJoinRequest] = useState(true);
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [creatingCampaign, setCreatingCampaign] = useState(false);
 
-  // Step 4: Active Campaigns & Join Requests
-  const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
-  const [joinRequests, setJoinRequests] = useState<JoinRequestItem[]>([]);
-  const [loadingWorkflow, setLoadingWorkflow] = useState(true);
+  // Step 5: Direct Addition Campaign Progress
+  const [campaigns, setCampaigns] = useState<DirectCampaignRecord[]>([]);
+  const [loadingCampaigns, setLoadingCampaigns] = useState(true);
 
-  const loadWorkflowData = async () => {
+  const releaseLocalCsvReferences = useCallback(() => {
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    setLocalCsvResult(null);
+    setLocalCsvName(null);
+  }, []);
+
+  const loadAccounts = useCallback(async () => {
+    setLoadingAccounts(true);
     try {
-      const [cmpRes, jrRes] = await Promise.all([
-        apiRequest<{ campaigns: CampaignRecord[] }>('/api/campaigns'),
-        apiRequest<{ joinRequests: JoinRequestItem[] }>('/api/join-requests'),
-      ]);
-      setCampaigns(cmpRes.campaigns);
-      setJoinRequests(jrRes.joinRequests);
+      const res = await apiRequest<{
+        configured: boolean;
+        accounts: TelegramAccountSummary[];
+      }>('/api/mtproto/status');
+      setAccounts(res.accounts);
+      const nextId =
+        selectedAccountId &&
+        res.accounts.some(
+          (a) => a.id === selectedAccountId && a.accountStatus === 'active',
+        )
+          ? selectedAccountId
+          : (res.accounts.find((a) => a.accountStatus === 'active')?.id ?? '');
+      setSelectedAccountId(nextId);
+      setDestination((curDest) =>
+        curDest && curDest.accountValidation?.telegramAccountId !== nextId
+          ? null
+          : curDest,
+      );
     } catch {
       // handled gracefully
     } finally {
-      setLoadingWorkflow(false);
+      setLoadingAccounts(false);
     }
-  };
+  }, [selectedAccountId]);
+
+  const loadCampaigns = useCallback(async () => {
+    try {
+      const data = await apiRequestData<{ campaigns: DirectCampaignRecord[] }>(
+        '/api/direct-campaigns',
+      );
+      setCampaigns(data.campaigns ?? []);
+    } catch {
+      // handled gracefully
+    } finally {
+      setLoadingCampaigns(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
     Promise.all([
-      apiRequest<{ campaigns: CampaignRecord[] }>('/api/campaigns'),
-      apiRequest<{ joinRequests: JoinRequestItem[] }>('/api/join-requests'),
+      apiRequest<{ accounts: TelegramAccountSummary[] }>('/api/mtproto/status').catch(
+        () => ({ accounts: [] as TelegramAccountSummary[] }),
+      ),
+      apiRequestData<{ campaigns: DirectCampaignRecord[] }>(
+        '/api/direct-campaigns',
+      ).catch(() => ({ campaigns: [] as DirectCampaignRecord[] })),
     ])
-      .then(([cmpRes, jrRes]) => {
+      .then(([accRes, cmpRes]) => {
         if (!active) return;
-        setCampaigns(cmpRes.campaigns);
-        setJoinRequests(jrRes.joinRequests);
-      })
-      .catch(() => {
-        // handled gracefully
+        setAccounts(accRes.accounts);
+        const firstActive = accRes.accounts.find((a) => a.accountStatus === 'active');
+        if (firstActive) {
+          setSelectedAccountId(firstActive.id);
+        }
+        setCampaigns(cmpRes.campaigns ?? []);
       })
       .finally(() => {
-        if (active) setLoadingWorkflow(false);
+        if (active) {
+          setLoadingAccounts(false);
+          setLoadingCampaigns(false);
+        }
       });
+
     return () => {
       active = false;
     };
   }, []);
 
+  // Release in-browser CSV references on page hide / unload / close / unmount
+  useEffect(() => {
+    const handlePageCleanup = () => {
+      releaseLocalCsvReferences();
+    };
+    window.addEventListener('pagehide', handlePageCleanup);
+    window.addEventListener('beforeunload', handlePageCleanup);
+    return () => {
+      window.removeEventListener('pagehide', handlePageCleanup);
+      window.removeEventListener('beforeunload', handlePageCleanup);
+      handlePageCleanup();
+    };
+  }, [releaseLocalCsvReferences]);
+
+  // Poll progress automatically while any campaign is active or in FloodWait
+  const hasActiveCampaign = campaigns.some(
+    (c) => c.status === 'running' || c.status === 'rate_limited',
+  );
+  useEffect(() => {
+    if (!hasActiveCampaign) return;
+    const timer = setInterval(() => {
+      void loadCampaigns();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [hasActiveCampaign, loadCampaigns]);
+
+  const selectedAccount =
+    accounts.find((a) => a.id === selectedAccountId) ?? null;
+
+  const destinationValidatedForSelectedAccount = Boolean(
+    destination &&
+      selectedAccount &&
+      selectedAccount.accountStatus === 'active' &&
+      destination.accountValidation?.telegramAccountId === selectedAccount.id &&
+      destination.accountValidation?.validated &&
+      destination.accountValidation?.canAddMembers,
+  );
+
+  const handleSelectAccount = (accountId: string) => {
+    setSelectedAccountId(accountId);
+    setDestError(null);
+    if (
+      destination &&
+      destination.accountValidation?.telegramAccountId !== accountId
+    ) {
+      setDestination(null);
+    }
+  };
+
   const handleValidateDestination = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!destUsername.trim()) return;
+    setDestError(null);
+    if (!selectedAccountId || selectedAccount?.accountStatus !== 'active') {
+      const msg =
+        'Choose a connected, active Telegram account in Step 2 to validate destination permissions.';
+      setDestError(msg);
+      notify({
+        variant: 'error',
+        title: 'Select an active Telegram account first',
+        description: msg,
+      });
+      return;
+    }
+
     setValidatingDest(true);
     try {
       const res = await apiRequest<{ community: CommunityInfo }>(
-        '/api/telegram/inspect',
+        '/api/telegram/communities/inspect',
         {
           method: 'POST',
-          body: JSON.stringify({ username: destUsername.trim() }),
+          body: JSON.stringify({
+            username: destUsername.trim(),
+            telegramAccountId: selectedAccountId,
+            useMtproto: true,
+          }),
         },
       );
       setDestination(res.community);
-      notify({
-        variant: 'success',
-        title: 'Destination community validated',
-        description: `${res.community.title} (${res.community.username})`,
-      });
+
+      const perm = res.community.accountValidation;
+      if (perm && !perm.canAddMembers) {
+        notify({
+          variant: 'info',
+          title: 'Destination found, permissions restricted',
+          description:
+            perm.reason ||
+            'The selected Telegram account does not have permission to add members here.',
+        });
+      } else {
+        notify({
+          variant: 'success',
+          title: 'Destination and permissions verified',
+          description: `${res.community.title} (${res.community.username})`,
+        });
+      }
     } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to validate destination channel or group.';
+      setDestination(null);
+      setDestError(msg);
       notify({
         variant: 'error',
         title: 'Destination validation failed',
-        description:
-          err instanceof ApiError
-            ? err.message
-            : 'Unable to validate destination channel.',
+        description: msg,
       });
     } finally {
       setValidatingDest(false);
     }
   };
 
-  const handleCsvFileChange = async (
+  const handleLocalCsvChange = async (
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
-    const file = e.target.files?.[0];
+    const file = e.target.files?.[0] ?? null;
     e.currentTarget.value = '';
     if (!file) return;
-    setUploadingCsv(true);
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      const res = await apiRequest<{
-        file: ImportedFileSummary;
-        previewRows: ImportRowPreview[];
-      }>('/api/files/import', {
-        method: 'POST',
-        body: formData,
-      });
-      setUploadedFile(res.file);
-      setSelectedFileId(res.file.id);
-      setPreviewRows(res.previewRows);
-      setMaxSize(Math.max(1, res.file.validRows));
-      onFilesUpdated();
-      notify({
-        variant: 'success',
-        title: 'CSV parsed and validated',
-        description: `${res.file.validRows} valid, ${res.file.invalidRows} invalid, ${res.file.duplicateRows} duplicate.`,
-      });
-    } catch (err) {
+
+    if (!isAcceptedLocalCsvFilename(file.name)) {
       notify({
         variant: 'error',
-        title: 'CSV import failed',
-        description:
-          err instanceof ApiError ? err.message : 'Unable to parse CSV file.',
+        title: 'Invalid file format',
+        description: 'Select an ids.csv file with a .csv extension.',
+      });
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      notify({
+        variant: 'error',
+        title: 'File too large',
+        description: 'Select an ids.csv file under 5 MB.',
+      });
+      return;
+    }
+
+    setReadingCsv(true);
+    try {
+      const rawText = await file.text();
+      const parsed = parseLocalIdsCsv(rawText);
+      const safeName = file.name.slice(0, 120);
+
+      setLocalCsvName(safeName);
+      setLocalCsvResult(parsed);
+
+      if (!parsed.headerValid) {
+        notify({
+          variant: 'error',
+          title: 'CSV header validation failed',
+          description:
+            parsed.headerError || 'CSV must contain a single "Id" column.',
+        });
+      } else {
+        setMaxSize(Math.max(1, parsed.validCount || 1));
+        notify({
+          variant: parsed.validCount > 0 ? 'success' : 'info',
+          title: 'CSV validated locally in browser',
+          description: `${parsed.validCount} valid, ${parsed.invalidCount} invalid, ${parsed.duplicateCount} duplicate.`,
+        });
+      }
+    } catch {
+      releaseLocalCsvReferences();
+      notify({
+        variant: 'error',
+        title: 'Unable to read local CSV',
+        description: 'Could not read the selected file in browser memory.',
       });
     } finally {
-      setUploadingCsv(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      setReadingCsv(false);
     }
   };
 
-  const handleSelectExistingFile = async (fileId: string) => {
-    setSelectedFileId(fileId);
-    if (!fileId) {
-      setUploadedFile(null);
-      setPreviewRows([]);
-      return;
-    }
-    try {
-      const res = await apiRequest<{
-        file: ImportedFileSummary;
-        rows: ImportRowPreview[];
-      }>(`/api/files/${fileId}/preview?page=1&pageSize=30`);
-      setUploadedFile(res.file);
-      setPreviewRows(res.rows);
-      setMaxSize(Math.max(1, res.file.validRows));
-    } catch {
-      // ignore
-    }
+  const handleDismissInvalidPreview = () => {
+    if (!localCsvResult || !localCsvResult.headerValid) return;
+    const validOnlyRows = localCsvResult.rows.filter(
+      (r) => r.isValid && !r.isDuplicate,
+    );
+    setLocalCsvResult({
+      ...localCsvResult,
+      totalRows: validOnlyRows.length,
+      invalidCount: 0,
+      duplicateCount: 0,
+      rows: validOnlyRows,
+    });
+    notify({
+      variant: 'success',
+      title: 'Cleaned local preview',
+      description:
+        'Invalid and duplicate entries removed from preview without modifying your file.',
+    });
   };
 
-  const handleRemoveInvalid = async () => {
-    if (!uploadedFile) return;
-    try {
-      const res = await apiRequest<{
-        file: ImportedFileSummary;
-        previewRows: ImportRowPreview[];
-      }>(`/api/files/${uploadedFile.id}/remove-invalid`, {
-        method: 'POST',
-      });
-      setUploadedFile(res.file);
-      setPreviewRows(res.previewRows);
-      onFilesUpdated();
-      notify({
-        variant: 'success',
-        title: 'Invalid and duplicate rows removed',
-      });
-    } catch (err) {
-      notify({
-        variant: 'error',
-        title: 'Cleanup failed',
-        description: err instanceof ApiError ? err.message : 'Error cleaning file.',
-      });
-    }
-  };
-
-  const handleCreateCampaign = async (e: React.FormEvent) => {
+  const handleStartDirectCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!destination || !selectedFileId) {
+    if (!destinationValidatedForSelectedAccount || !destination) {
       notify({
         variant: 'error',
-        title: 'Complete steps 1 and 2 first',
-        description: 'Validate a destination community and select a CSV file.',
+        title: 'Verify destination permissions first',
+        description:
+          'Validate a destination channel or group with an authorized Telegram account.',
       });
       return;
     }
+    if (!localCsvResult || !localCsvResult.headerValid || localCsvResult.validIds.length === 0) {
+      notify({
+        variant: 'error',
+        title: 'Select a valid local ids.csv file',
+        description: 'Ensure at least one valid numeric Telegram ID is loaded.',
+      });
+      return;
+    }
+    if (!consentConfirmed) {
+      notify({
+        variant: 'error',
+        title: 'User consent confirmation required',
+        description:
+          'Confirm that listed users explicitly authorized direct addition.',
+      });
+      return;
+    }
+
     setCreatingCampaign(true);
     try {
-      const created = await apiRequest<{ campaign: CampaignRecord }>(
-        '/api/campaigns',
+      const created = await apiRequestData<{ campaign: DirectCampaignRecord }>(
+        '/api/direct-campaigns',
         {
           method: 'POST',
           body: JSON.stringify({
             communityId: destination.id,
-            fileId: selectedFileId,
+            telegramAccountId: selectedAccountId,
             name: campaignName.trim(),
-            messageTemplate: messageTemplate.trim(),
             delaySeconds: Math.max(2, delaySeconds),
-            maxSize,
-            createsJoinRequest,
+            maxSize: Math.min(Math.max(1, maxSize), localCsvResult.validIds.length),
+            userIds: localCsvResult.validIds,
+            consentConfirmed: true,
           }),
         },
       );
 
-      await apiRequest(`/api/campaigns/${created.campaign.id}/start`, {
+      await apiRequestData(`/api/direct-campaigns/${created.campaign.id}/start`, {
         method: 'POST',
       });
 
       setCampaignName('');
-      await loadWorkflowData();
+      setConsentConfirmed(false);
+      releaseLocalCsvReferences();
+      await loadCampaigns();
       notify({
         variant: 'success',
-        title: 'Invitation campaign started',
-        description: 'Links are scheduled for paced delivery.',
+        title: 'Direct addition campaign started',
+        description: 'Consented IDs queued and local file references released.',
       });
     } catch (err) {
       notify({
         variant: 'error',
-        title: 'Campaign creation failed',
+        title: 'Unable to start direct addition',
         description:
           err instanceof ApiError
             ? err.message
-            : 'Unable to create campaign.',
+            : 'Unable to launch direct addition campaign.',
       });
     } finally {
       setCreatingCampaign(false);
@@ -272,48 +472,35 @@ export function AddMembersSection({
     action: 'start' | 'pause' | 'resume' | 'cancel',
   ) => {
     try {
-      await apiRequest(`/api/campaigns/${id}/${action}`, { method: 'POST' });
-      await loadWorkflowData();
+      await apiRequestData(`/api/direct-campaigns/${id}/${action}`, {
+        method: 'POST',
+      });
+      await loadCampaigns();
       notify({
         variant: 'info',
-        title: `Campaign ${action}ed`,
+        title:
+          action === 'cancel'
+            ? 'Campaign canceled'
+            : action === 'pause'
+              ? 'Campaign paused'
+              : 'Campaign resumed',
       });
     } catch (err) {
       notify({
         variant: 'error',
         title: 'Action failed',
-        description: err instanceof ApiError ? err.message : 'Unable to update campaign.',
+        description:
+          err instanceof ApiError ? err.message : 'Unable to update campaign.',
       });
     }
   };
 
-  const handleJoinRequestDecision = async (
-    id: string,
-    decision: 'approve' | 'decline',
-  ) => {
-    try {
-      await apiRequest(`/api/join-requests/${id}/${decision}`, {
-        method: 'POST',
-      });
-      await loadWorkflowData();
-      notify({
-        variant: 'success',
-        title:
-          decision === 'approve'
-            ? 'Join request approved'
-            : 'Join request declined',
-      });
-    } catch (err) {
-      notify({
-        variant: 'error',
-        title: 'Unable to process request',
-        description:
-          err instanceof ApiError
-            ? err.message
-            : 'Unable to process join request.',
-      });
-    }
-  };
+  const canLaunch =
+    destinationValidatedForSelectedAccount &&
+    Boolean(localCsvResult?.headerValid && localCsvResult.validIds.length > 0) &&
+    campaignName.trim().length >= 2 &&
+    consentConfirmed &&
+    !creatingCampaign;
 
   return (
     <div className="space-y-8">
@@ -322,11 +509,11 @@ export function AddMembersSection({
           Add Members
         </h1>
         <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-          Coordinate opt-in invitation links and manage incoming join requests for your Telegram community.
+          Validate destination permissions with your connected Telegram account, process ids.csv locally in your browser, and add consented users directly.
         </p>
       </div>
 
-      {/* Step 1: Destination Channel */}
+      {/* Step 1: Destination Selection */}
       <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
         <div className="flex items-center justify-between gap-4">
           <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
@@ -344,313 +531,497 @@ export function AddMembersSection({
         </div>
 
         {!destination ? (
-          <form
-            onSubmit={handleValidateDestination}
-            className="mt-4 flex flex-col gap-3 sm:flex-row"
-          >
-            <input
-              type="text"
-              required
-              value={destUsername}
-              onChange={(e) => setDestUsername(e.target.value)}
-              placeholder="@mychannel"
-              aria-label="Destination channel username"
-              className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 placeholder-zinc-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white dark:placeholder-zinc-600"
-            />
-            <button
-              type="submit"
-              disabled={validatingDest}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-60 whitespace-nowrap"
+          <div className="mt-4 space-y-2.5">
+            <form
+              onSubmit={handleValidateDestination}
+              className="flex flex-col gap-3 sm:flex-row"
             >
-              {validatingDest ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <span>Validate Destination</span>
-              )}
-            </button>
-          </form>
+              <input
+                type="text"
+                required
+                value={destUsername}
+                onChange={(e) => {
+                  setDestUsername(e.target.value);
+                  if (destError) setDestError(null);
+                }}
+                placeholder="@mychannel"
+                aria-label="Destination channel username"
+                className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm text-zinc-950 placeholder-zinc-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white dark:placeholder-zinc-600"
+              />
+              <button
+                type="submit"
+                disabled={validatingDest}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-60 whitespace-nowrap"
+              >
+                {validatingDest ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Validate Destination</span>
+                )}
+              </button>
+            </form>
+            {destError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-xs text-rose-800 dark:bg-rose-500/5 dark:text-rose-200"
+              >
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span>{destError}</span>
+              </div>
+            )}
+            <p className="text-[11px] text-zinc-500">
+              {selectedAccount && selectedAccount.accountStatus === 'active'
+                ? 'Destination and add-member permissions will be verified using your selected Telegram account below.'
+                : 'Connect and select an active Telegram account below to validate destination permissions.'}
+            </p>
+          </div>
         ) : (
-          <div className="mt-4 flex items-center gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-white/[0.08] dark:bg-[#09090B]">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 dark:border-white/10 dark:bg-zinc-900">
-              {destination.photoUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={destination.photoUrl}
-                  alt={destination.title}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <span className="font-display text-base font-semibold text-zinc-700 dark:text-zinc-200">
-                  {destination.title.slice(0, 1).toUpperCase()}
-                </span>
-              )}
+          <div className="mt-4 space-y-3">
+            <div className="flex items-center gap-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-white/[0.08] dark:bg-[#09090B]">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 dark:border-white/10 dark:bg-zinc-900">
+                {destination.photoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={destination.photoUrl}
+                    alt={destination.title}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span className="font-display text-base font-semibold text-zinc-700 dark:text-zinc-200">
+                    {destination.title.slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-zinc-950 dark:text-white">
+                  {destination.title}
+                </p>
+                <p className="font-mono-tabular text-xs text-blue-600 dark:text-blue-400">
+                  {destination.username} · <span className="capitalize">{destination.type}</span>
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[11px] text-zinc-500">Members</p>
+                <p className="font-mono-tabular text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  {destination.memberCount !== null
+                    ? destination.memberCount.toLocaleString()
+                    : '—'}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold text-zinc-950 dark:text-white">
-                {destination.title}
-              </p>
-              <p className="font-mono-tabular text-xs text-blue-600 dark:text-blue-400">
-                {destination.username}
-              </p>
-            </div>
-            <div className="text-right">
-              <p className="text-[11px] text-zinc-500">Members</p>
-              <p className="font-mono-tabular text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                {destination.memberCount !== null
-                  ? destination.memberCount.toLocaleString()
-                  : '—'}
-              </p>
-            </div>
+
+            {destination.accountValidation && (
+              <div
+                className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs ${
+                  destination.accountValidation.canAddMembers
+                    ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-800 dark:bg-emerald-500/5 dark:text-emerald-200'
+                    : 'border-rose-500/20 bg-rose-500/10 text-rose-800 dark:bg-rose-500/5 dark:text-rose-200'
+                }`}
+              >
+                {destination.accountValidation.canAddMembers ? (
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">
+                    {destination.accountValidation.canAddMembers
+                      ? `Account authorized to add members (role: ${destination.accountValidation.role})`
+                      : `Selected account cannot add members (role: ${destination.accountValidation.role})`}
+                  </p>
+                  {destination.accountValidation.reason && (
+                    <p className="mt-0.5 opacity-90">
+                      {destination.accountValidation.reason}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
 
-      {/* Step 2: CSV Upload */}
-      <section className="space-y-5 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
-        <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
-          Step 2. Upload or Select Authorized Member CSV
-        </h2>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="flex cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-4 py-4 text-xs font-medium text-zinc-700 transition-colors hover:border-blue-500/50 hover:text-zinc-950 dark:border-white/15 dark:bg-[#09090B] dark:text-zinc-300 dark:hover:text-white">
-            {uploadingCsv ? (
-              <Loader2 className="h-4 w-4 animate-spin text-blue-500 dark:text-blue-400" />
-            ) : (
-              <Upload className="h-4 w-4 text-blue-500 dark:text-blue-400" />
-            )}
-            <span>Upload CSV (ids.csv)</span>
-            <input
-              type="file"
-              accept=".csv,.txt,text/csv,text/plain"
-              onChange={handleCsvFileChange}
-              className="sr-only"
-            />
-          </label>
-
+      {/* Step 2: Telegram Account Selection */}
+      <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <select
-              value={selectedFileId}
-              onChange={(e) => handleSelectExistingFile(e.target.value)}
-              aria-label="Select existing imported CSV file"
-              className="h-full w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 text-xs text-zinc-800 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-zinc-200"
-            >
-              <option value="">Select a previously uploaded CSV...</option>
-              {files.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.originalFilename} ({f.validRows} valid)
-                </option>
-              ))}
-            </select>
+            <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
+              Step 2. Telegram Account Selection
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+              Choose which connected Telegram account validates destination permissions and performs direct additions.
+            </p>
           </div>
+          <button
+            type="button"
+            onClick={() => void loadAccounts()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#09090B] dark:text-zinc-300 dark:hover:text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Refresh</span>
+          </button>
         </div>
 
-        {uploadedFile && (
+        {loadingAccounts ? (
+          <div className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+            <Loader2 className="h-4 w-4 animate-spin text-blue-500 dark:text-blue-400" />
+            <span>Loading connected Telegram accounts...</span>
+          </div>
+        ) : accounts.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-5 text-xs text-zinc-600 dark:border-white/15 dark:bg-[#09090B] dark:text-zinc-400">
+            No connected Telegram account found. Link an authorized Telegram account on the Overview or Settings page first.
+          </div>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {accounts.map((acc, idx) => {
+              const badge = formatConnectionBadge(acc.connectionStatus);
+              const isActive = acc.accountStatus === 'active';
+              const isSelected = selectedAccountId === acc.id;
+
+              return (
+                <button
+                  key={acc.id}
+                  type="button"
+                  disabled={!isActive}
+                  onClick={() => handleSelectAccount(acc.id)}
+                  aria-pressed={isSelected}
+                  className={`flex items-start justify-between gap-3 rounded-xl border p-4 text-left transition-colors ${
+                    isSelected
+                      ? 'border-blue-500 bg-blue-50/60 dark:border-blue-500 dark:bg-blue-500/10'
+                      : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300 dark:border-white/[0.08] dark:bg-[#09090B] dark:hover:border-white/20'
+                  } ${!isActive ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-zinc-950 dark:text-white">
+                        Connected Account #{idx + 1}
+                      </span>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}
+                      >
+                        {badge.label}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      Status:{' '}
+                      <span
+                        className={`capitalize ${
+                          isActive
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {acc.accountStatus}
+                      </span>
+                      {acc.lastValidationAt
+                        ? ` · Verified ${formatDateTime(acc.lastValidationAt)}`
+                        : acc.lastConnectedAt
+                          ? ` · Connected ${formatDateTime(acc.lastConnectedAt)}`
+                          : ''}
+                    </p>
+                  </div>
+
+                  <span
+                    className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-zinc-300 dark:border-white/20'
+                    }`}
+                  >
+                    {isSelected && <CheckCircle2 className="h-3.5 w-3.5" />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Step 3: Local CSV Processing (No Server Upload) */}
+      <section className="space-y-5 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
+              Step 3. Local CSV Selection (ids.csv)
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+              Parsed directly in your browser with single-column &quot;Id&quot; validation. Your CSV file is never uploaded or saved on the server.
+            </p>
+          </div>
+          {localCsvName && (
+            <button
+              type="button"
+              onClick={releaseLocalCsvReferences}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2.5 py-1 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/5"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Clear file</span>
+            </button>
+          )}
+        </div>
+
+        <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-4 py-6 text-center transition-colors hover:border-blue-500/50 dark:border-white/15 dark:bg-[#09090B]">
+          {readingCsv ? (
+            <Loader2 className="h-5 w-5 animate-spin text-blue-500 dark:text-blue-400" />
+          ) : localCsvName ? (
+            <FileSpreadsheet className="h-5 w-5 text-blue-500 dark:text-blue-400" />
+          ) : (
+            <Upload className="h-5 w-5 text-blue-500 dark:text-blue-400" />
+          )}
+          <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+            {localCsvName
+              ? `Selected locally: ${localCsvName}`
+              : 'Choose local ids.csv file'}
+          </span>
+          <span className="text-[11px] text-zinc-500">
+            Must contain exactly one column header named &quot;Id&quot;
+          </span>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,text/csv"
+            onChange={(e) => void handleLocalCsvChange(e)}
+            className="sr-only"
+          />
+        </label>
+
+        {localCsvResult && !localCsvResult.headerValid && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-xs text-rose-800 dark:bg-rose-500/5 dark:text-rose-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span>{localCsvResult.headerError}</span>
+          </div>
+        )}
+
+        {localCsvResult && localCsvResult.headerValid && (
           <div className="space-y-4 border-t border-zinc-200 pt-4 dark:border-white/[0.06]">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-white/[0.06] dark:bg-[#09090B]">
                 <p className="text-[11px] text-zinc-500">Total Records</p>
-                <p className="mt-1 font-mono-tabular text-lg font-semibold text-zinc-950 dark:text-white">
-                  {uploadedFile.totalRows}
+                <p
+                  data-testid="csv-total-count"
+                  className="mt-1 font-mono-tabular text-lg font-semibold text-zinc-950 dark:text-white"
+                >
+                  {localCsvResult.totalRows}
                 </p>
               </div>
               <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-white/[0.06] dark:bg-[#09090B]">
-                <p className="text-[11px] text-zinc-500">Valid Records</p>
-                <p className="mt-1 font-mono-tabular text-lg font-semibold text-emerald-600 dark:text-emerald-400">
-                  {uploadedFile.validRows}
+                <p className="text-[11px] text-zinc-500">Valid IDs</p>
+                <p
+                  data-testid="csv-valid-count"
+                  className="mt-1 font-mono-tabular text-lg font-semibold text-emerald-600 dark:text-emerald-400"
+                >
+                  {localCsvResult.validCount}
                 </p>
               </div>
               <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-white/[0.06] dark:bg-[#09090B]">
-                <p className="text-[11px] text-zinc-500">Invalid Records</p>
-                <p className="mt-1 font-mono-tabular text-lg font-semibold text-rose-600 dark:text-rose-400">
-                  {uploadedFile.invalidRows}
+                <p className="text-[11px] text-zinc-500">Invalid IDs</p>
+                <p
+                  data-testid="csv-invalid-count"
+                  className="mt-1 font-mono-tabular text-lg font-semibold text-rose-600 dark:text-rose-400"
+                >
+                  {localCsvResult.invalidCount}
                 </p>
               </div>
               <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-white/[0.06] dark:bg-[#09090B]">
                 <p className="text-[11px] text-zinc-500">Duplicates</p>
-                <p className="mt-1 font-mono-tabular text-lg font-semibold text-amber-600 dark:text-amber-400">
-                  {uploadedFile.duplicateRows}
+                <p
+                  data-testid="csv-duplicate-count"
+                  className="mt-1 font-mono-tabular text-lg font-semibold text-amber-600 dark:text-amber-400"
+                >
+                  {localCsvResult.duplicateCount}
                 </p>
               </div>
             </div>
 
-            {(uploadedFile.invalidRows > 0 || uploadedFile.duplicateRows > 0) && (
-              <div className="flex items-center justify-between rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 dark:bg-amber-500/5">
+            {(localCsvResult.invalidCount > 0 ||
+              localCsvResult.duplicateCount > 0) && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 dark:bg-amber-500/5">
                 <p className="text-xs text-amber-800 dark:text-amber-200">
-                  Remove invalid and duplicate rows before starting a campaign.
+                  Duplicates and invalid entries are excluded automatically. Your original file on disk is never modified.
                 </p>
                 <button
                   type="button"
-                  onClick={handleRemoveInvalid}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-500/30 whitespace-nowrap dark:text-amber-200"
+                  onClick={handleDismissInvalidPreview}
+                  className="rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-500/30 whitespace-nowrap dark:text-amber-200"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Remove invalid records</span>
+                  Show valid IDs only
                 </button>
               </div>
             )}
 
-            {previewRows.length > 0 && (
-              <div className="max-h-56 overflow-auto rounded-xl border border-zinc-200 dark:border-white/[0.06]">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-600 dark:border-white/[0.06] dark:bg-[#0D0D10] dark:text-zinc-400">
-                    <tr>
-                      <th className="px-3 py-2 font-medium">Row</th>
-                      <th className="px-3 py-2 font-medium">Identifier</th>
-                      <th className="px-3 py-2 font-medium">Validation Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.04]">
-                    {previewRows.slice(0, 20).map((row) => (
-                      <tr key={`${row.rowNumber}-${row.rawValue}`} className="hover:bg-zinc-50 dark:hover:bg-white/[0.02]">
-                        <td className="px-3 py-2 font-mono-tabular text-zinc-500">
-                          {row.rowNumber}
-                        </td>
-                        <td className="px-3 py-2 font-mono-tabular text-zinc-800 dark:text-zinc-200">
-                          {row.rawValue}
-                        </td>
-                        <td className="px-3 py-2">
-                          {row.isValid && !row.isDuplicate ? (
-                            <span className="text-emerald-600 dark:text-emerald-400">Valid</span>
-                          ) : (
-                            <span className="text-rose-600 dark:text-rose-400">
-                              {row.validationError || 'Invalid'}
-                            </span>
-                          )}
-                        </td>
+            {localCsvResult.validCount === 0 && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-xs text-rose-800 dark:bg-rose-500/5 dark:text-rose-200"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span>
+                  No valid numeric Telegram user IDs remain in this file. Check your entries and select a valid ids.csv file.
+                </span>
+              </div>
+            )}
+
+            {localCsvResult.rows.length > 0 && (
+              <div className="space-y-2">
+                <div className="max-h-72 overflow-auto rounded-xl border border-zinc-200 dark:border-white/[0.06]">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-600 dark:border-white/[0.06] dark:bg-[#0D0D10] dark:text-zinc-400">
+                      <tr>
+                        <th className="whitespace-nowrap px-3 py-2 font-medium">Row</th>
+                        <th className="whitespace-nowrap px-3 py-2 font-medium">Id</th>
+                        <th className="px-3 py-2 font-medium">Validation Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.04]">
+                      {localCsvResult.rows.slice(0, 25).map((row) => (
+                        <tr
+                          key={`${row.rowNumber}-${row.rawValue}`}
+                          className="hover:bg-zinc-50 dark:hover:bg-white/[0.02]"
+                        >
+                          <td className="whitespace-nowrap px-3 py-2 font-mono-tabular text-zinc-500">
+                            {row.rowNumber}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono-tabular text-zinc-800 dark:text-zinc-200">
+                            {row.normalizedId ?? row.rawValue}
+                          </td>
+                          <td className="px-3 py-2">
+                            {row.isValid && !row.isDuplicate ? (
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                Valid
+                              </span>
+                            ) : row.isDuplicate ? (
+                              <span className="text-amber-600 dark:text-amber-400">
+                                Duplicate (excluded)
+                              </span>
+                            ) : (
+                              <span className="text-rose-600 dark:text-rose-400">
+                                {row.validationError || 'Invalid'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {localCsvResult.rows.length > 25 && (
+                  <p className="text-[11px] text-zinc-500">
+                    Showing first 25 of {localCsvResult.rows.length} rows parsed locally.
+                  </p>
+                )}
               </div>
             )}
           </div>
         )}
       </section>
 
-      {/* Step 3: Invitation Configuration */}
+      {/* Step 4: Direct Addition Execution */}
       <form
-        onSubmit={handleCreateCampaign}
+        onSubmit={handleStartDirectCampaign}
         className="space-y-5 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none"
       >
         <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
-          Step 3. Invitation Configuration
+          Step 4. Direct Addition Execution
         </h2>
 
         <div className="grid gap-4 sm:grid-cols-3">
           <div className="sm:col-span-1">
             <label
-              htmlFor="cmp-name"
+              htmlFor="dcmp-name"
               className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
               Campaign Name
             </label>
             <input
-              id="cmp-name"
+              id="dcmp-name"
               type="text"
               required
               value={campaignName}
               onChange={(e) => setCampaignName(e.target.value)}
-              placeholder="Q4 Community Onboarding"
+              placeholder="Consented Member Onboarding"
               className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 placeholder-zinc-400 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white dark:placeholder-zinc-600"
             />
           </div>
 
           <div>
             <label
-              htmlFor="cmp-delay"
+              htmlFor="dcmp-delay"
               className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
-              Processing Delay (min 2s)
+              Delay Between Additions (min 2s)
             </label>
             <input
-              id="cmp-delay"
+              id="dcmp-delay"
               type="number"
               min={2}
               max={3600}
               required
               value={delaySeconds}
-              onChange={(e) => setDelaySeconds(Math.max(2, Number(e.target.value)))}
+              onChange={(e) =>
+                setDelaySeconds(Math.max(2, Number(e.target.value) || 2))
+              }
               className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-sm text-zinc-950 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white"
             />
           </div>
 
           <div>
             <label
-              htmlFor="cmp-size"
+              htmlFor="dcmp-size"
               className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
             >
-              Maximum Campaign Size
+              Maximum Additions
             </label>
             <input
-              id="cmp-size"
+              id="dcmp-size"
               type="number"
               min={1}
-              max={50000}
+              max={Math.max(1, localCsvResult?.validCount ?? 50000)}
               required
               value={maxSize}
-              onChange={(e) => setMaxSize(Math.max(1, Number(e.target.value)))}
+              onChange={(e) => setMaxSize(Math.max(1, Number(e.target.value) || 1))}
               className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono-tabular text-sm text-zinc-950 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white"
             />
           </div>
         </div>
 
-        <div>
-          <label
-            htmlFor="cmp-message"
-            className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
-          >
-            Invitation Message Context
-          </label>
-          <textarea
-            id="cmp-message"
-            rows={2}
-            required
-            value={messageTemplate}
-            onChange={(e) => setMessageTemplate(e.target.value)}
-            className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-950 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-white"
-          />
-        </div>
-
         <div className="flex flex-wrap items-center justify-between gap-4 border-t border-zinc-200 pt-4 dark:border-white/[0.06]">
-          <div className="flex items-center gap-3">
-            <Switch.Root
-              checked={createsJoinRequest}
-              onCheckedChange={setCreatesJoinRequest}
-              aria-label="Enable join requests"
-              className="relative h-6 w-11 shrink-0 cursor-pointer rounded-full border border-zinc-300 bg-zinc-200 transition-colors data-[state=checked]:bg-blue-600 dark:border-white/10 dark:bg-zinc-800"
-            >
-              <Switch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-5" />
-            </Switch.Root>
-            <span className="text-xs text-zinc-700 dark:text-zinc-300">
-              Enable Telegram Join Request approval on generated links
+          <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-700 dark:text-zinc-300">
+            <input
+              type="checkbox"
+              checked={consentConfirmed}
+              onChange={(e) => setConsentConfirmed(e.target.checked)}
+              className="mt-0.5 rounded border-zinc-300 bg-white dark:border-white/20 dark:bg-[#09090B]"
+            />
+            <span>
+              I confirm that all Telegram user IDs in this list have explicitly consented to be added directly to the selected destination.
             </span>
-          </div>
+          </label>
 
           <button
             type="submit"
-            disabled={creatingCampaign}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-60 whitespace-nowrap"
+            disabled={!canLaunch}
+            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap"
           >
             {creatingCampaign ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Play className="h-4 w-4" />
             )}
-            <span>Start Invitation Campaign</span>
+            <span>Start Direct Addition</span>
           </button>
         </div>
       </form>
 
-      {/* Step 4: Active Campaigns & Join Requests */}
+      {/* Step 5: Campaign Progress */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
-            Step 4. Campaign Progress & Join Requests
+            Step 5. Campaign Progress
           </h2>
           <button
             type="button"
-            onClick={() => void loadWorkflowData()}
+            onClick={() => void loadCampaigns()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-700 hover:text-zinc-950 dark:border-white/10 dark:bg-[#111114] dark:text-zinc-300 dark:hover:text-white"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -658,195 +1029,147 @@ export function AddMembersSection({
           </button>
         </div>
 
-        {loadingWorkflow ? (
+        {loadingCampaigns ? (
           <div className="h-28 animate-pulse rounded-2xl border border-zinc-200 bg-white dark:border-white/[0.08] dark:bg-[#111114]" />
         ) : campaigns.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-zinc-300 bg-white/80 p-8 text-center text-xs text-zinc-500 dark:border-white/[0.1] dark:bg-[#111114]/60">
-            No invitation campaigns created yet. Complete steps 1 through 3 above to launch your first campaign.
+            No direct addition campaigns started yet. Complete steps 1 through 4 above to launch your first campaign.
           </div>
         ) : (
           <div className="space-y-4">
-            {campaigns.map((c) => (
-              <div
-                key={c.id}
-                className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <h3 className="font-display text-sm font-semibold text-zinc-950 dark:text-white">
-                      {c.name}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
-                      {c.communityUsername} · {c.fileName} · Status:{' '}
-                      <span className="font-medium capitalize text-blue-600 dark:text-blue-400">
-                        {c.status}
-                      </span>
-                    </p>
-                    {c.lastError && (
-                      <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">
-                        Last error: {c.lastError}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {c.status === 'running' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCampaignControl(c.id, 'pause')}
-                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/5"
-                      >
-                        <Pause className="h-3.5 w-3.5" />
-                        <span>Pause</span>
-                      </button>
-                    )}
-                    {(c.status === 'paused' || c.status === 'draft') && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCampaignControl(c.id, 'resume')}
-                        className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-500"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        <span>Resume</span>
-                      </button>
-                    )}
-                    {c.status !== 'completed' && c.status !== 'canceled' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCampaignControl(c.id, 'cancel')}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
-                      >
-                        <Square className="h-3 w-3" />
-                        <span>Cancel</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
+            {campaigns.map((c) => {
+              const progressPct =
+                c.maxSize > 0
+                  ? Math.min(100, Math.round((c.processedCount / c.maxSize) * 100))
+                  : 0;
 
-                <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-zinc-200 pt-4 text-xs dark:border-white/[0.06] sm:grid-cols-4 lg:grid-cols-7">
-                  <div>
-                    <dt className="text-zinc-500">Eligible</dt>
-                    <dd className="mt-1 font-mono-tabular font-medium text-zinc-950 dark:text-white">
-                      {c.totalEligible}
-                    </dd>
+              return (
+                <div
+                  key={c.id}
+                  data-testid="direct-campaign-card"
+                  className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <h3 className="font-display text-sm font-semibold text-zinc-950 dark:text-white">
+                        {c.name}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+                        {c.communityUsername} · Status:{' '}
+                        <span
+                          className={`font-medium capitalize ${formatCampaignStatusBadge(
+                            c.status,
+                          )}`}
+                        >
+                          {c.status.replace('_', ' ')}
+                        </span>
+                        {c.status === 'rate_limited' && c.floodWaitUntil
+                          ? ` · Resumes after ${formatDateTime(c.floodWaitUntil)}`
+                          : ''}
+                      </p>
+                      {c.lastError && (
+                        <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">
+                          {c.lastError}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {(c.status === 'running' || c.status === 'rate_limited') && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCampaignControl(c.id, 'pause')}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/5"
+                        >
+                          <Pause className="h-3.5 w-3.5" />
+                          <span>Pause</span>
+                        </button>
+                      )}
+                      {(c.status === 'paused' || c.status === 'draft') && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCampaignControl(c.id, 'resume')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-500"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>Resume</span>
+                        </button>
+                      )}
+                      {c.status !== 'completed' && c.status !== 'canceled' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCampaignControl(c.id, 'cancel')}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
+                        >
+                          <Square className="h-3 w-3" />
+                          <span>Cancel</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div>
-                    <dt className="text-zinc-500">Generated</dt>
-                    <dd className="mt-1 font-mono-tabular font-medium text-zinc-950 dark:text-white">
-                      {c.invitationsGenerated}
-                    </dd>
+
+                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-white/[0.06]">
+                    <div
+                      className="h-full rounded-full bg-blue-600 transition-all"
+                      style={{ width: `${progressPct}%` }}
+                    />
                   </div>
-                  <div>
-                    <dt className="text-zinc-500">Delivered</dt>
-                    <dd className="mt-1 font-mono-tabular font-medium text-zinc-950 dark:text-white">
-                      {c.linksDelivered}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-zinc-500">Join Requests</dt>
-                    <dd className="mt-1 font-mono-tabular font-medium text-blue-600 dark:text-blue-400">
-                      {c.joinRequestsReceived}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-zinc-500">Approved</dt>
-                    <dd className="mt-1 font-mono-tabular font-medium text-emerald-600 dark:text-emerald-400">
-                      {c.approvedRequests}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-zinc-500">Declined</dt>
-                    <dd className="mt-1 font-mono-tabular font-medium text-amber-600 dark:text-amber-400">
-                      {c.declinedRequests}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-zinc-500">Failed</dt>
-                    <dd className="mt-1 font-mono-tabular font-medium text-rose-600 dark:text-rose-400">
-                      {c.failedOperations}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            ))}
+
+                  <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-zinc-200 pt-4 text-xs dark:border-white/[0.06] sm:grid-cols-4">
+                    <div>
+                      <dt className="text-zinc-500">Valid IDs</dt>
+                      <dd className="mt-1 font-mono-tabular font-medium text-zinc-950 dark:text-white">
+                        {c.totalValidIds}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Processed</dt>
+                      <dd className="mt-1 font-mono-tabular font-medium text-zinc-950 dark:text-white">
+                        {c.processedCount} / {c.maxSize}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Added</dt>
+                      <dd className="mt-1 font-mono-tabular font-medium text-emerald-600 dark:text-emerald-400">
+                        {c.addedCount}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Already Member</dt>
+                      <dd className="mt-1 font-mono-tabular font-medium text-blue-600 dark:text-blue-400">
+                        {c.alreadyMemberCount}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Skipped (Privacy)</dt>
+                      <dd className="mt-1 font-mono-tabular font-medium text-amber-600 dark:text-amber-400">
+                        {c.skippedPrivacyCount}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Not Eligible</dt>
+                      <dd className="mt-1 font-mono-tabular font-medium text-zinc-700 dark:text-zinc-300">
+                        {c.notEligibleCount}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Rate Limited</dt>
+                      <dd className="mt-1 font-mono-tabular font-medium text-amber-600 dark:text-amber-400">
+                        {c.rateLimitedCount}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-zinc-500">Failed</dt>
+                      <dd className="mt-1 font-mono-tabular font-medium text-rose-600 dark:text-rose-400">
+                        {c.failedCount}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              );
+            })}
           </div>
         )}
-
-        {/* Incoming Join Requests Table */}
-        <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-white/[0.08] dark:bg-[#111114] dark:shadow-none">
-          <h3 className="font-display text-sm font-semibold text-zinc-950 dark:text-white">
-            Incoming Join Requests
-          </h3>
-          {joinRequests.length === 0 ? (
-            <p className="mt-3 text-xs text-zinc-500">
-              No incoming join requests received yet.
-            </p>
-          ) : (
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-zinc-200 text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
-                  <tr>
-                    <th className="py-2 pr-4 font-medium">User</th>
-                    <th className="py-2 pr-4 font-medium">Community</th>
-                    <th className="py-2 pr-4 font-medium">Status</th>
-                    <th className="py-2 text-right font-medium">Review</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.04]">
-                  {joinRequests.map((jr) => (
-                    <tr key={jr.id}>
-                      <td className="py-2.5 pr-4">
-                        <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                          {[jr.firstName, jr.lastName].filter(Boolean).join(' ') ||
-                            jr.telegramUserId}
-                        </span>
-                        <span className="ml-2 font-mono-tabular text-zinc-500">
-                          {jr.username || jr.telegramUserId}
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-4 text-zinc-700 dark:text-zinc-300">
-                        {jr.communityUsername}
-                      </td>
-                      <td className="py-2.5 pr-4 capitalize text-zinc-700 dark:text-zinc-300">
-                        {jr.status}
-                      </td>
-                      <td className="py-2.5 text-right">
-                        {jr.status === 'pending' ? (
-                          <div className="inline-flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleJoinRequestDecision(jr.id, 'approve')
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/15 px-2.5 py-1 text-emerald-700 hover:bg-emerald-600/25 dark:bg-emerald-600/20 dark:text-emerald-300 dark:hover:bg-emerald-600/30"
-                            >
-                              <UserCheck className="h-3.5 w-3.5" />
-                              <span>Approve</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleJoinRequestDecision(jr.id, 'decline')
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600/15 px-2.5 py-1 text-rose-700 hover:bg-rose-600/25 dark:bg-rose-600/20 dark:text-rose-300 dark:hover:bg-rose-600/30"
-                            >
-                              <UserX className="h-3.5 w-3.5" />
-                              <span>Decline</span>
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-zinc-500">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>Reviewed</span>
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
       </section>
     </div>
   );

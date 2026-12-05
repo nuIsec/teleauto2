@@ -49,8 +49,6 @@ export interface TelegramAccountSummary {
     | 'expired'
     | 'error';
   telegramUserId: string | null;
-  telegramUsername: string | null;
-  telegramFirstName: string | null;
   lastConnectedAt: number | null;
   lastValidationAt: number | null;
   lastError: string | null;
@@ -95,17 +93,48 @@ export interface CommunityInfo {
   counts?: CommunityParticipantCounts;
   administrators?: Array<{
     id: string;
-    username: string | null;
-    firstName: string;
     status: string;
   }> | null;
+  accountValidation?: {
+    telegramAccountId: string;
+    validated: boolean;
+    canAddMembers: boolean;
+    role: string;
+    reason: string | null;
+  } | null;
+}
+
+export interface DirectCampaignRecord {
+  id: string;
+  communityId: string;
+  communityTitle: string;
+  communityUsername: string;
+  telegramAccountId: string;
+  accountStatus: string;
+  connectionStatus: string;
+  name: string;
+  delaySeconds: number;
+  maxSize: number;
+  status: string;
+  totalValidIds: number;
+  processedCount: number;
+  addedCount: number;
+  alreadyMemberCount: number;
+  skippedPrivacyCount: number;
+  notEligibleCount: number;
+  rateLimitedCount: number;
+  failedCount: number;
+  lastError: string | null;
+  floodWaitUntil: number | null;
+  startedAt: number | null;
+  completedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ParticipantRecordItem {
   id: string;
   telegramUserId: string;
-  username: string | null;
-  firstName: string | null;
   role: 'creator' | 'administrator' | 'member';
   retrievalSource: 'bot_api' | 'mtproto';
   isExportable: boolean;
@@ -203,9 +232,6 @@ export interface JoinRequestItem {
   campaignId: string | null;
   communityId: string;
   telegramUserId: string;
-  username: string | null;
-  firstName: string | null;
-  lastName: string | null;
   inviteLink: string | null;
   status: 'pending' | 'approved' | 'declined';
   requestedAt: number;

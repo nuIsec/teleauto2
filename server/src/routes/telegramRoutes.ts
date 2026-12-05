@@ -4,7 +4,9 @@ import { getDatabase } from '../database/index.ts';
 import { TelegramBotClient } from '../integrations/telegram/botApiClient.ts';
 import { MtprotoServiceError, TelegramServiceError } from '../integrations/telegram/telegramErrors.ts';
 import {
+  exportRateLimiter,
   getClientIp,
+  inspectRateLimiter,
   requireAuth,
   retrievalJobRateLimiter,
   type RequestWithAuth,
@@ -37,6 +39,7 @@ const inspectChannelSchema = z.object({
   username: z.string().trim().min(2).max(160),
   includeAdmins: z.boolean().optional().default(false),
   useMtproto: z.boolean().optional().default(true),
+  telegramAccountId: z.string().trim().min(3).max(120).optional().nullable(),
 });
 
 const createRetrievalJobSchema = z.object({
@@ -55,6 +58,55 @@ function parseRestrictionsJson(raw: string | null | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+function parsePositiveInt(raw: unknown, fallback: number, max: number): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (!Number.isFinite(n) || n < 1) {
+    return fallback;
+  }
+  return Math.min(max, Math.floor(n));
+}
+
+function toSafeCommunityDto(
+  c: {
+    id: string;
+    telegramChatId: string;
+    username: string;
+    title: string;
+    type: string;
+    description: string | null;
+    memberCount: number | null;
+    photoFileId: string | null;
+    botIsAdmin: boolean;
+    canInviteUsers: boolean;
+    accessStatus: string | null;
+    participantVisibility: string | null;
+    dataSource: string | null;
+    restrictionsJson: string | null;
+    lastSyncedAt: number;
+  },
+) {
+  return {
+    id: c.id,
+    telegramChatId: c.telegramChatId,
+    username: c.username,
+    title: c.title,
+    type: c.type,
+    description: c.description ?? null,
+    memberCount: c.memberCount ?? null,
+    photoFileId: c.photoFileId ?? null,
+    photoUrl: c.photoFileId
+      ? `/api/telegram/photo/${encodeURIComponent(c.photoFileId)}`
+      : null,
+    botIsAdmin: Boolean(c.botIsAdmin),
+    canInviteUsers: Boolean(c.canInviteUsers),
+    accessStatus: c.accessStatus || 'accessible',
+    participantVisibility: c.participantVisibility || 'unknown',
+    dataSource: c.dataSource || 'bot_api',
+    restrictions: parseRestrictionsJson(c.restrictionsJson),
+    inspectedAt: new Date(c.lastSyncedAt).toISOString(),
+  };
 }
 
 export function createTelegramRouter(): Router {
@@ -89,6 +141,7 @@ export function createTelegramRouter(): Router {
         targetInput: parsed.data.username,
         includeAdmins: parsed.data.includeAdmins,
         useMtproto: parsed.data.useMtproto,
+        telegramAccountId: parsed.data.telegramAccountId ?? null,
         ipAddress: getClientIp(req),
       });
 
@@ -122,8 +175,8 @@ export function createTelegramRouter(): Router {
     }
   };
 
-  router.post('/telegram/inspect', handleInspect);
-  router.post('/telegram/communities/inspect', handleInspect);
+  router.post('/telegram/inspect', inspectRateLimiter, handleInspect);
+  router.post('/telegram/communities/inspect', inspectRateLimiter, handleInspect);
 
   router.get('/telegram/communities', async (req: RequestWithAuth, res) => {
     const conn = await getDatabase();
@@ -136,15 +189,7 @@ export function createTelegramRouter(): Router {
       rows.map(async (c) => {
         const counts = await participantRepo.getCountsForCommunity(userId, c.id);
         return {
-          ...c,
-          accessStatus: c.accessStatus || 'accessible',
-          participantVisibility: c.participantVisibility || 'unknown',
-          dataSource: c.dataSource || 'bot_api',
-          restrictions: parseRestrictionsJson(c.restrictionsJson),
-          inspectedAt: new Date(c.lastSyncedAt).toISOString(),
-          photoUrl: c.photoFileId
-            ? `/api/telegram/photo/${encodeURIComponent(c.photoFileId)}`
-            : null,
+          ...toSafeCommunityDto(c),
           counts,
         };
       }),
@@ -181,17 +226,7 @@ export function createTelegramRouter(): Router {
     ]);
 
     sendApiSuccess(res, req, {
-      community: {
-        ...community,
-        accessStatus: community.accessStatus || 'accessible',
-        participantVisibility: community.participantVisibility || 'unknown',
-        dataSource: community.dataSource || 'bot_api',
-        restrictions: parseRestrictionsJson(community.restrictionsJson),
-        inspectedAt: new Date(community.lastSyncedAt).toISOString(),
-        photoUrl: community.photoFileId
-          ? `/api/telegram/photo/${encodeURIComponent(community.photoFileId)}`
-          : null,
-      },
+      community: toSafeCommunityDto(community),
       counts,
       latestJob: jobs[0] ? toRetrievalJobDto(jobs[0]) : null,
       jobs: jobs.map(toRetrievalJobDto),
@@ -218,8 +253,8 @@ export function createTelegramRouter(): Router {
       const rawRole = typeof req.query.role === 'string' ? req.query.role : 'all';
       const roleFilter: 'all' | 'admins' | 'members' =
         rawRole === 'admins' || rawRole === 'members' ? rawRole : 'all';
-      const page = Math.max(1, Number(req.query.page || 1));
-      const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize || 50)));
+      const page = parsePositiveInt(req.query.page, 1, 10000);
+      const pageSize = parsePositiveInt(req.query.pageSize, 50, 200);
 
       const participantRepo = new ParticipantRepository(conn);
       const [{ rows, total }, counts] = await Promise.all([
@@ -237,8 +272,6 @@ export function createTelegramRouter(): Router {
         participants: rows.map((r) => ({
           id: r.id,
           telegramUserId: r.telegramUserId,
-          username: r.username,
-          firstName: r.firstName,
           role: r.role,
           retrievalSource: r.retrievalSource,
           isExportable: r.isExportable,
@@ -252,121 +285,129 @@ export function createTelegramRouter(): Router {
     },
   );
 
-  router.get('/telegram/communities/:id/export', async (req: RequestWithAuth, res) => {
-    const conn = await getDatabase();
-    const userId = req.authUser!.id;
-    const communityId = paramStr(req.params.id);
+  router.get(
+    '/telegram/communities/:id/export',
+    exportRateLimiter,
+    async (req: RequestWithAuth, res) => {
+      const conn = await getDatabase();
+      const userId = req.authUser!.id;
+      const communityId = paramStr(req.params.id);
 
-    const community = await new CommunityRepository(conn).findOwnedById(
-      communityId,
-      userId,
-    );
-    if (!community) {
-      sendApiError(res, req, 404, 'COMMUNITY_NOT_FOUND', 'Community not found.');
-      return;
-    }
+      const community = await new CommunityRepository(conn).findOwnedById(
+        communityId,
+        userId,
+      );
+      if (!community) {
+        sendApiError(res, req, 404, 'COMMUNITY_NOT_FOUND', 'Community not found.');
+        return;
+      }
 
-    const mode = req.query.mode === 'structured' ? 'structured' : 'ids_only';
-    const rawRole = typeof req.query.role === 'string' ? req.query.role : 'all';
-    const roleFilter: 'all' | 'admins' | 'members' =
-      rawRole === 'admins' || rawRole === 'members' ? rawRole : 'all';
-    const requestedLimit = req.query.limit ? Number(req.query.limit) : undefined;
-    const limit =
-      requestedLimit && Number.isFinite(requestedLimit) && requestedLimit > 0
-        ? Math.min(Math.floor(requestedLimit), 100000)
+      const rawRole = typeof req.query.role === 'string' ? req.query.role : 'all';
+      const roleFilter: 'all' | 'admins' | 'members' =
+        rawRole === 'admins' || rawRole === 'members' ? rawRole : 'all';
+      const limit = req.query.limit
+        ? parsePositiveInt(req.query.limit, 100000, 100000)
         : undefined;
-    const jobId =
-      typeof req.query.jobId === 'string' && req.query.jobId.trim()
-        ? req.query.jobId.trim()
-        : null;
+      const requestedJobId =
+        typeof req.query.jobId === 'string' && req.query.jobId.trim()
+          ? req.query.jobId.trim()
+          : null;
 
-    const participantRepo = new ParticipantRepository(conn);
-    const records = await participantRepo.listAllForExport({
-      userId,
-      communityId: community.id,
-      roleFilter,
-      limit,
-    });
+      const jobRepo = new RetrievalJobRepository(conn);
+      if (requestedJobId) {
+        const ownedJob = await jobRepo.findOwnedById(requestedJobId, userId);
+        if (!ownedJob || ownedJob.communityId !== community.id) {
+          sendApiError(res, req, 404, 'JOB_NOT_FOUND', 'Retrieval job not found.');
+          return;
+        }
+      }
 
-    if (records.length === 0) {
-      sendApiError(
-        res,
-        req,
-        400,
-        'NO_EXPORTABLE_RECORDS',
-        'No authorized participant records are available to export for this community.',
-      );
-      return;
-    }
-
-    const filename = mode === 'structured' ? 'participants.csv' : 'ids.csv';
-    const chunks: string[] = [];
-    const stats = streamParticipantsToCsvLines(
-      records,
-      (chunk) => chunks.push(chunk),
-      {
-        mode,
-        includeBom: mode === 'structured',
-        jobId,
-        limit,
-      },
-    );
-
-    if (stats.exportedCount === 0) {
-      sendApiError(
-        res,
-        req,
-        400,
-        'NO_EXPORTABLE_RECORDS',
-        'No valid Telegram user IDs remained for export.',
-      );
-      return;
-    }
-
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Export-Selected', String(stats.selectedCount));
-    res.setHeader('X-Export-Count', String(stats.exportedCount));
-    res.setHeader('X-Export-Duplicates', String(stats.duplicateCount));
-    res.setHeader('X-Export-Invalid', String(stats.invalidCount));
-    res.setHeader('X-Export-Timestamp', stats.exportedAt);
-
-    for (const chunk of chunks) {
-      res.write(chunk);
-    }
-    res.end();
-
-    const jobRepo = new RetrievalJobRepository(conn);
-    await Promise.all([
-      jobRepo.recordExportLog({
+      const participantRepo = new ParticipantRepository(conn);
+      const records = await participantRepo.listAllForExport({
         userId,
         communityId: community.id,
-        jobId,
-        exportType: 'community_participants',
-        selectedCount: stats.selectedCount,
-        exportedCount: stats.exportedCount,
-        duplicateCount: stats.duplicateCount,
-        invalidCount: stats.invalidCount,
-        status: 'completed',
-      }),
-      logAudit(conn, {
-        actorUserId: userId,
-        action: 'export_community_participants_csv',
-        resourceType: 'telegram_community',
-        resourceId: community.id,
-        ipAddress: getClientIp(req),
-        details: {
-          mode,
-          roleFilter,
+        roleFilter,
+        limit,
+      });
+
+      if (records.length === 0) {
+        sendApiError(
+          res,
+          req,
+          400,
+          'NO_EXPORTABLE_RECORDS',
+          'No authorized participant records are available to export for this community.',
+        );
+        return;
+      }
+
+      // Strict ID-only CSV export policy: always export ids.csv with single "Id" column
+      const chunks: string[] = [];
+      const stats = streamParticipantsToCsvLines(
+        records,
+        (chunk) => chunks.push(chunk),
+        {
+          mode: 'ids_only',
+          jobId: requestedJobId,
+          limit,
+        },
+      );
+
+      if (stats.exportedCount === 0) {
+        sendApiError(
+          res,
+          req,
+          400,
+          'NO_EXPORTABLE_RECORDS',
+          'No valid Telegram user IDs remained for export.',
+        );
+        return;
+      }
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="ids.csv"');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Export-Selected', String(stats.selectedCount));
+      res.setHeader('X-Export-Count', String(stats.exportedCount));
+      res.setHeader('X-Export-Duplicates', String(stats.duplicateCount));
+      res.setHeader('X-Export-Invalid', String(stats.invalidCount));
+      res.setHeader('X-Export-Timestamp', stats.exportedAt);
+
+      for (const chunk of chunks) {
+        res.write(chunk);
+      }
+      res.end();
+
+      await Promise.all([
+        jobRepo.recordExportLog({
+          userId,
+          communityId: community.id,
+          jobId: requestedJobId,
+          exportType: 'community_participants',
+          selectedCount: stats.selectedCount,
           exportedCount: stats.exportedCount,
           duplicateCount: stats.duplicateCount,
           invalidCount: stats.invalidCount,
-        },
-      }),
-    ]);
-  });
+          status: 'completed',
+        }),
+        logAudit(conn, {
+          actorUserId: userId,
+          action: 'export_community_participants_csv',
+          resourceType: 'telegram_community',
+          resourceId: community.id,
+          ipAddress: getClientIp(req),
+          details: {
+            mode: 'ids_only',
+            roleFilter,
+            exportedCount: stats.exportedCount,
+            duplicateCount: stats.duplicateCount,
+            invalidCount: stats.invalidCount,
+          },
+        }),
+      ]);
+    },
+  );
 
   router.get('/telegram/exports/history', async (req: RequestWithAuth, res) => {
     const conn = await getDatabase();

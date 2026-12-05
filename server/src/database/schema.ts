@@ -675,3 +675,79 @@ export const exportLogs = mysqlTable(
     index('export_logs_community_idx').on(table.communityId),
   ],
 );
+
+export const directMemberCampaigns = mysqlTable(
+  'direct_member_campaigns',
+  {
+    id: varchar('id', { length: 191 }).primaryKey(),
+    userId: varchar('user_id', { length: 191 })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    communityId: varchar('community_id', { length: 191 })
+      .notNull()
+      .references(() => telegramCommunities.id, { onDelete: 'restrict' }),
+    telegramAccountId: varchar('telegram_account_id', { length: 191 })
+      .notNull()
+      .references(() => telegramAccounts.id, { onDelete: 'restrict' }),
+    name: varchar('name', { length: 191 }).notNull(),
+    delaySeconds: int('delay_seconds').notNull().default(3),
+    maxSize: int('max_size').notNull().default(100),
+    status: varchar('status', { length: 32 }).notNull().default('draft'),
+    totalValidIds: int('total_valid_ids').notNull().default(0),
+    processedCount: int('processed_count').notNull().default(0),
+    addedCount: int('added_count').notNull().default(0),
+    alreadyMemberCount: int('already_member_count').notNull().default(0),
+    skippedPrivacyCount: int('skipped_privacy_count').notNull().default(0),
+    notEligibleCount: int('not_eligible_count').notNull().default(0),
+    rateLimitedCount: int('rate_limited_count').notNull().default(0),
+    failedCount: int('failed_count').notNull().default(0),
+    lastError: text('last_error'),
+    floodWaitUntil: bigint('flood_wait_until', { mode: 'number' }),
+    nextProcessAt: bigint('next_process_at', { mode: 'number' }),
+    startedAt: bigint('started_at', { mode: 'number' }),
+    completedAt: bigint('completed_at', { mode: 'number' }),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('direct_member_campaigns_user_idx').on(table.userId),
+    index('direct_member_campaigns_status_next_idx').on(
+      table.status,
+      table.nextProcessAt,
+    ),
+    index('direct_member_campaigns_account_status_idx').on(
+      table.telegramAccountId,
+      table.status,
+    ),
+    index('direct_member_campaigns_community_idx').on(table.communityId),
+  ],
+);
+
+export const directMemberTargets = mysqlTable(
+  'direct_member_targets',
+  {
+    id: varchar('id', { length: 191 }).primaryKey(),
+    campaignId: varchar('campaign_id', { length: 191 })
+      .notNull()
+      .references(() => directMemberCampaigns.id, { onDelete: 'cascade' }),
+    position: int('position').notNull(),
+    telegramUserId: varchar('telegram_user_id', { length: 64 }).notNull(),
+    status: varchar('status', { length: 32 }).notNull().default('pending'),
+    errorCode: varchar('error_code', { length: 128 }),
+    errorMessage: text('error_message'),
+    processedAt: bigint('processed_at', { mode: 'number' }),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('direct_member_targets_campaign_uid_unique').on(
+      table.campaignId,
+      table.telegramUserId,
+    ),
+    index('direct_member_targets_campaign_status_pos_idx').on(
+      table.campaignId,
+      table.status,
+      table.position,
+    ),
+  ],
+);
+

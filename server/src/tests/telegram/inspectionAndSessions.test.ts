@@ -239,8 +239,6 @@ test('CommunityInspectionService accurately inspects public channels, supergroup
                 administrators: [
                   {
                     id: '90071992547409931',
-                    username: '@lead_admin',
-                    firstName: 'Lead',
                     role: 'creator',
                   },
                 ],
@@ -273,8 +271,6 @@ test('CommunityInspectionService accurately inspects public channels, supergroup
               administrators: [
                 {
                   id: '8042749507',
-                  username: '@mod_one',
-                  firstName: 'Mod',
                   role: 'administrator',
                 },
               ],

@@ -5,6 +5,7 @@ import {
 } from '../../integrations/telegram/botApiClient.ts';
 import {
   getMtprotoManager,
+  MtprotoServiceError,
   type MtprotoClientManager,
 } from '../../integrations/telegram/mtprotoClient.ts';
 import {
@@ -15,6 +16,7 @@ import {
   type ParticipantVisibilityStatus,
 } from '../../integrations/telegram/telegramEntityResolver.ts';
 import { TelegramServiceError } from '../../integrations/telegram/telegramErrors.ts';
+import { redactSensitiveText } from '../../utils/errors.ts';
 import { CommunityRepository } from '../../repositories/communityRepository.ts';
 import {
   ParticipantRepository,
@@ -23,6 +25,14 @@ import {
 import { TelegramAccountRepository } from '../../repositories/telegramAccountRepository.ts';
 import { logAudit } from '../securityService.ts';
 import { normalizeParticipantBatch } from './participantNormalizationService.ts';
+
+export interface AccountDestinationValidation {
+  telegramAccountId: string;
+  validated: boolean;
+  canAddMembers: boolean;
+  role: string;
+  reason: string | null;
+}
 
 export interface InspectedCommunityResponse {
   id: string;
@@ -43,11 +53,10 @@ export interface InspectedCommunityResponse {
   inspectedAt: string;
   administrators: Array<{
     id: string;
-    username: string | null;
-    firstName: string;
     status: string;
   }> | null;
   counts: CommunityParticipantCounts;
+  accountValidation: AccountDestinationValidation | null;
 }
 
 export class CommunityInspectionService {
@@ -72,12 +81,43 @@ export class CommunityInspectionService {
     targetInput: string;
     includeAdmins?: boolean;
     useMtproto?: boolean;
+    telegramAccountId?: string | null;
     ipAddress?: string;
   }): Promise<InspectedCommunityResponse> {
     const target = resolveTelegramCommunityTarget(params.targetInput);
     const accountRepo = new TelegramAccountRepository(this.conn);
-    const activeAccount = await accountRepo.findActiveByUser(params.userId);
-    const tryMtproto = Boolean(activeAccount) && params.useMtproto !== false;
+
+    let selectedAccountId: string | null = null;
+    const requestedAccountId = params.telegramAccountId?.trim() || null;
+
+    if (requestedAccountId) {
+      const ownedAccount = await accountRepo.findRawOwnedAccount(
+        requestedAccountId,
+        params.userId,
+      );
+      if (!ownedAccount) {
+        throw new MtprotoServiceError(
+          'Selected Telegram account was not found in your workspace.',
+          404,
+          'ACCOUNT_NOT_FOUND',
+        );
+      }
+      if (ownedAccount.accountStatus !== 'active') {
+        throw new MtprotoServiceError(
+          `Selected Telegram account is ${ownedAccount.accountStatus}. Reconnect an active account first.`,
+          403,
+          'ACCOUNT_INACTIVE',
+        );
+      }
+      selectedAccountId = ownedAccount.id;
+    } else if (params.useMtproto !== false) {
+      const activeAccount = await accountRepo.findActiveByUser(params.userId);
+      selectedAccountId = activeAccount?.id ?? null;
+    }
+
+    const tryMtproto =
+      Boolean(selectedAccountId) &&
+      (Boolean(requestedAccountId) || params.useMtproto !== false);
 
     let botData: CommunityLookupData | null = null;
     let botError: TelegramServiceError | null = null;
@@ -108,12 +148,13 @@ export class CommunityInspectionService {
       ReturnType<MtprotoClientManager['inspectCommunityWithAccount']>
     > | null = null;
     let mtprotoErrorCode: string | null = null;
+    let mtprotoErrorMessage: string | null = null;
 
-    if (tryMtproto && activeAccount) {
+    if (tryMtproto && selectedAccountId) {
       try {
         mtprotoData = await this.mtprotoManager.inspectCommunityWithAccount({
           userId: params.userId,
-          accountId: activeAccount.id,
+          accountId: selectedAccountId,
           target: target.normalizedUsername,
         });
       } catch (err) {
@@ -121,7 +162,20 @@ export class CommunityInspectionService {
           err && typeof err === 'object' && 'code' in err
             ? String((err as { code?: unknown }).code || '')
             : 'MTPROTO_INSPECT_ERROR';
+        mtprotoErrorMessage =
+          err instanceof Error
+            ? err.message
+            : 'Unable to validate destination with the selected Telegram account.';
+
         if (!botData) {
+          throw err;
+        }
+        if (
+          requestedAccountId &&
+          (mtprotoErrorCode === 'SESSION_REVOKED' ||
+            mtprotoErrorCode === 'SESSION_EXPIRED' ||
+            mtprotoErrorCode === 'FLOOD_WAIT')
+        ) {
           throw err;
         }
       }
@@ -138,16 +192,17 @@ export class CommunityInspectionService {
     }
 
     const entityType: CommunityEntityType =
-      botData?.type ?? mtprotoData?.type ?? 'channel';
+      mtprotoData?.type ?? botData?.type ?? 'channel';
 
     const mergedAdmins =
       botData?.administrators && botData.administrators.length > 0
-        ? botData.administrators
+        ? botData.administrators.map((a) => ({
+            id: a.id,
+            status: a.status,
+          }))
         : mtprotoData?.administrators
           ? mtprotoData.administrators.map((a) => ({
               id: a.id,
-              username: a.username,
-              firstName: a.firstName || 'Administrator',
               status: a.role,
             }))
           : null;
@@ -162,7 +217,7 @@ export class CommunityInspectionService {
       canViewParticipantsMtproto: mtprotoData?.canViewParticipants ?? null,
       participantsHiddenMtproto: mtprotoData?.participantsHidden ?? null,
       participantCountReported: reportedMemberCount,
-      mtprotoConnected: Boolean(activeAccount),
+      mtprotoConnected: Boolean(selectedAccountId),
       errorCode: mtprotoErrorCode,
     });
 
@@ -179,6 +234,42 @@ export class CommunityInspectionService {
     const description = botData?.description ?? mtprotoData?.description ?? null;
     const photoFileId = botData?.photoFileId ?? null;
 
+    let accountValidation: AccountDestinationValidation | null = null;
+    if (selectedAccountId) {
+      if (mtprotoData?.accountPermission) {
+        accountValidation = {
+          telegramAccountId: selectedAccountId,
+          validated: true,
+          canAddMembers: mtprotoData.accountPermission.canAddMembers,
+          role: mtprotoData.accountPermission.role,
+          reason: mtprotoData.accountPermission.reason,
+        };
+      } else if (mtprotoData) {
+        accountValidation = {
+          telegramAccountId: selectedAccountId,
+          validated: true,
+          canAddMembers: false,
+          role: 'unknown',
+          reason: 'Permission verification did not report add-member capability.',
+        };
+      } else if (requestedAccountId) {
+        accountValidation = {
+          telegramAccountId: selectedAccountId,
+          validated: false,
+          canAddMembers: false,
+          role: 'unknown',
+          reason: mtprotoErrorMessage
+            ? redactSensitiveText(mtprotoErrorMessage)
+            : 'Selected Telegram account could not validate permissions for this destination.',
+        };
+      }
+    }
+
+    const canInviteUsers =
+      accountValidation !== null
+        ? accountValidation.canAddMembers
+        : (botData?.canInviteUsers ?? false);
+
     const communityRepo = new CommunityRepository(this.conn);
     const savedCommunity = await communityRepo.upsertCommunity({
       userId: params.userId,
@@ -190,18 +281,27 @@ export class CommunityInspectionService {
       memberCount: reportedMemberCount,
       photoFileId,
       botIsAdmin: botData?.botIsAdmin ?? false,
-      canInviteUsers: botData?.canInviteUsers ?? false,
+      canInviteUsers,
       accessStatus: visibility.accessStatus,
       participantVisibility: visibility.participantVisibility,
       dataSource,
       restrictions: visibility.restrictions,
       rawMetaJson: JSON.stringify({
-        bot: botData,
+        bot: botData
+          ? {
+              botIsAdmin: botData.botIsAdmin,
+              canInviteUsers: botData.canInviteUsers,
+              memberCount: botData.memberCount,
+              adminCount: botData.administrators?.length ?? 0,
+            }
+          : null,
         mtproto: mtprotoData
           ? {
+              telegramAccountId: selectedAccountId,
               canViewParticipants: mtprotoData.canViewParticipants,
               participantsHidden: mtprotoData.participantsHidden,
               adminsCount: mtprotoData.adminsCount,
+              accountPermission: mtprotoData.accountPermission ?? null,
             }
           : null,
       }),
@@ -212,8 +312,6 @@ export class CommunityInspectionService {
       const normalized = normalizeParticipantBatch(
         mergedAdmins.map((a) => ({
           id: a.id,
-          username: a.username,
-          firstName: a.firstName,
           role: a.status,
         })),
         botData?.administrators ? 'bot_api' : 'mtproto',
@@ -240,6 +338,8 @@ export class CommunityInspectionService {
         username,
         dataSource,
         accessStatus: visibility.accessStatus,
+        telegramAccountId: selectedAccountId,
+        canAddMembers: accountValidation?.canAddMembers ?? null,
       },
     });
 
@@ -264,6 +364,8 @@ export class CommunityInspectionService {
       inspectedAt: new Date(savedCommunity.lastSyncedAt).toISOString(),
       administrators: mergedAdmins,
       counts,
+      accountValidation,
     };
   }
 }
+

@@ -27,19 +27,6 @@ function normalizeParticipantRole(rawRole: string | null | undefined): Participa
   return 'member';
 }
 
-function normalizeDisplayUsername(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw.trim().replace(/^@+/, '');
-  if (!cleaned) return null;
-  return `@${cleaned.slice(0, 128)}`;
-}
-
-function normalizeDisplayFirstName(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, '').trim();
-  return cleaned ? cleaned.slice(0, 180) : null;
-}
-
 export function normalizeParticipantBatch(
   rawList: RawTelegramParticipantInput[],
   source: ParticipantRetrievalSource,
@@ -65,8 +52,8 @@ export function normalizeParticipantBatch(
     batchSeen.add(normalizedId);
     validRecords.push({
       telegramUserId: normalizedId,
-      username: normalizeDisplayUsername(item.username),
-      firstName: normalizeDisplayFirstName(item.firstName),
+      username: null,
+      firstName: null,
       role: normalizeParticipantRole(item.role),
       retrievalSource: source,
       isExportable: true,

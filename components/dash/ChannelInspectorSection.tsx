@@ -173,7 +173,6 @@ export function ChannelInspectorSection({
   // Export panel controls
   const [processAll, setProcessAll] = useState(true);
   const [selectedCount, setSelectedCount] = useState(0);
-  const [exportMode, setExportMode] = useState<'ids_only' | 'structured'>('ids_only');
   const [exportRoleScope, setExportRoleScope] = useState<'all' | 'admins' | 'members'>(
     'all',
   );
@@ -499,7 +498,6 @@ export function ChannelInspectorSection({
     setExporting(true);
     try {
       const params = new URLSearchParams({
-        mode: exportMode,
         role: exportRoleScope,
         limit: String(clampedSelectedCount),
       });
@@ -542,7 +540,7 @@ export function ChannelInspectorSection({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = exportMode === 'structured' ? 'participants.csv' : 'ids.csv';
+      a.download = 'ids.csv';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -553,7 +551,7 @@ export function ChannelInspectorSection({
 
       notify({
         variant: 'success',
-        title: `${exportMode === 'structured' ? 'participants.csv' : 'ids.csv'} downloaded`,
+        title: 'ids.csv downloaded',
         description: `Exported ${exportedCountHeader.toLocaleString()} record(s) (${duplicateHeader} duplicate, ${invalidHeader} invalid excluded).`,
       });
     } catch (err) {
@@ -679,7 +677,7 @@ export function ChannelInspectorSection({
               </p>
               <p className="mt-0.5 text-xs text-zinc-500">
                 {activeAccount
-                  ? `Using ${activeAccount.telegramUsername || activeAccount.telegramFirstName || 'linked account'} for visibility checks.`
+                  ? 'Using connected Telegram account for visibility checks.'
                   : 'No active Telegram account linked in Settings (Bot API only).'}
               </p>
             </div>
@@ -1158,8 +1156,6 @@ export function ChannelInspectorSection({
                     <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-500 dark:border-white/[0.06] dark:bg-[#09090B] dark:text-zinc-400">
                       <tr>
                         <th className="px-3 py-2.5 font-medium">Telegram User ID</th>
-                        <th className="px-3 py-2.5 font-medium">Username</th>
-                        <th className="px-3 py-2.5 font-medium">First Name</th>
                         <th className="px-3 py-2.5 font-medium">Role</th>
                         <th className="px-3 py-2.5 font-medium">Source</th>
                         <th className="px-3 py-2.5 font-medium">Retrieved</th>
@@ -1173,12 +1169,6 @@ export function ChannelInspectorSection({
                         >
                           <td className="px-3 py-2 font-mono-tabular font-medium text-zinc-900 dark:text-zinc-100">
                             {row.telegramUserId}
-                          </td>
-                          <td className="px-3 py-2 font-mono-tabular text-blue-600 dark:text-blue-400">
-                            {row.username || '—'}
-                          </td>
-                          <td className="px-3 py-2 text-zinc-700 dark:text-zinc-300">
-                            {row.firstName || '—'}
                           </td>
                           <td className="px-3 py-2 capitalize text-zinc-700 dark:text-zinc-300">
                             {row.role}
@@ -1251,9 +1241,7 @@ export function ChannelInspectorSection({
                 ) : (
                   <Download className="h-3.5 w-3.5" />
                 )}
-                <span>
-                  Download {exportMode === 'structured' ? 'participants.csv' : 'ids.csv'}
-                </span>
+                <span>Download ids.csv</span>
               </button>
             </div>
 
@@ -1263,61 +1251,33 @@ export function ChannelInspectorSection({
               </div>
             ) : (
               <div className="space-y-4 border-t border-zinc-200 pt-4 dark:border-white/[0.06]">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="export-format-select"
-                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
-                    >
-                      CSV Format
-                    </label>
-                    <select
-                      id="export-format-select"
-                      value={exportMode}
-                      onChange={(e) =>
-                        setExportMode(
-                          e.target.value === 'structured' ? 'structured' : 'ids_only',
-                        )
-                      }
-                      className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-800 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-zinc-200"
-                    >
-                      <option value="ids_only">
-                        IDs Only (ids.csv — strict numeric lines)
-                      </option>
-                      <option value="structured">
-                        Structured Participant CSV (participants.csv)
-                      </option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="export-scope-select"
-                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
-                    >
-                      Record Category
-                    </label>
-                    <select
-                      id="export-scope-select"
-                      value={exportRoleScope}
-                      onChange={(e) => {
-                        const next = e.target.value as 'all' | 'admins' | 'members';
-                        setExportRoleScope(next);
-                        setProcessAll(true);
-                      }}
-                      className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-800 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-zinc-200"
-                    >
-                      <option value="all">
-                        All Authorized Records ({counts.exportableRecords})
-                      </option>
-                      <option value="admins">
-                        Administrators Only ({counts.availableAdminRecords})
-                      </option>
-                      <option value="members">
-                        Participants Only ({counts.availableParticipantRecords})
-                      </option>
-                    </select>
-                  </div>
+                <div className="max-w-sm">
+                  <label
+                    htmlFor="export-scope-select"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                  >
+                    Record Category (ids.csv — single Id column)
+                  </label>
+                  <select
+                    id="export-scope-select"
+                    value={exportRoleScope}
+                    onChange={(e) => {
+                      const next = e.target.value as 'all' | 'admins' | 'members';
+                      setExportRoleScope(next);
+                      setProcessAll(true);
+                    }}
+                    className="mt-1.5 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-800 focus:border-blue-500 focus:outline-none dark:border-white/10 dark:bg-[#09090B] dark:text-zinc-200"
+                  >
+                    <option value="all">
+                      All Authorized Records ({counts.exportableRecords})
+                    </option>
+                    <option value="admins">
+                      Administrators Only ({counts.availableAdminRecords})
+                    </option>
+                    <option value="members">
+                      Participants Only ({counts.availableParticipantRecords})
+                    </option>
+                  </select>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-6 pt-1">

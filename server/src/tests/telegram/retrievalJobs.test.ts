@@ -152,10 +152,10 @@ test('RetrievalWorker executes paginated retrieval, deduplicates records, filter
       if (offset === 0) {
         return {
           participants: [
-            { id: '90071992547409931', username: '@alice', firstName: 'Alice', role: 'creator' },
-            { id: '8042749507', username: '@bob', firstName: 'Bob', role: 'member' },
-            { id: '8042749507', username: '@bob', firstName: 'Bob', role: 'member' }, // duplicate
-            { id: 'bad_id', username: null, firstName: 'Invalid', role: 'member' }, // invalid
+            { id: '90071992547409931', role: 'creator' },
+            { id: '8042749507', role: 'member' },
+            { id: '8042749507', role: 'member' }, // duplicate
+            { id: 'bad_id', role: 'member' }, // invalid
           ],
           reportedTotal: 3,
           nextOffset: 2,
@@ -164,7 +164,7 @@ test('RetrievalWorker executes paginated retrieval, deduplicates records, filter
       }
       return {
         participants: [
-          { id: '3972539151', username: '@carol', firstName: 'Carol', role: 'member' },
+          { id: '3972539151', role: 'member' },
         ],
         reportedTotal: 3,
         nextOffset: 3,
@@ -240,7 +240,7 @@ test('RetrievalWorker handles empty, partial, hidden/restricted, FloodWait, netw
           if (offset === 0) {
             return {
               participants: [
-                { id: '5396815149', username: '@p1', firstName: 'P1', role: 'member' },
+                { id: '5396815149', role: 'member' },
               ],
               reportedTotal: 100,
               nextOffset: 1,
@@ -328,7 +328,7 @@ test('RetrievalWorker handles empty, partial, hidden/restricted, FloodWait, netw
       new ParticipantRetrievalService(conn, {
         mtprotoManager: makeMtprotoManager(conn, async ({ offset }) => ({
           participants: [
-            { id: '1573503790', username: '@loopguard', firstName: 'Guard', role: 'member' },
+            { id: '1573503790', role: 'member' },
           ],
           reportedTotal: 500,
           nextOffset: offset, // intentionally non-advancing!
@@ -506,9 +506,11 @@ test('HTTP /api/telegram/* endpoints enforce ownership, standard ApiResponse env
     );
     assert.equal(csvRes.status, 200);
     assert.equal(csvRes.headers.get('x-export-count'), '1');
+    assert.ok((csvRes.headers.get('content-disposition') || '').includes('ids.csv'));
     const csvText = await csvRes.text();
-    assert.ok(csvText.includes('90071992547409931'));
-    assert.ok(csvText.includes('"Иван, ""Admin"""'));
+    assert.equal(csvText, 'Id\n90071992547409931\n');
+    assert.equal(csvText.includes('@big_admin'), false);
+    assert.equal(csvText.includes('Иван'), false);
 
     // Export history recorded for User A
     const histRes = await fetch(

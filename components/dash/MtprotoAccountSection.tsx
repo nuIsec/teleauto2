@@ -262,12 +262,7 @@ export function MtprotoAccountSection() {
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="text-sm font-medium text-zinc-950 dark:text-white">
-                            {acc.telegramFirstName || 'Telegram Account'}{' '}
-                            {acc.telegramUsername ? (
-                              <span className="font-mono-tabular text-xs text-blue-600 dark:text-blue-400">
-                                {acc.telegramUsername}
-                              </span>
-                            ) : null}
+                            Telegram Account
                           </p>
                           <span
                             className={`rounded-md px-2 py-0.5 text-[11px] font-medium capitalize ${

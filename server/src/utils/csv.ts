@@ -251,7 +251,7 @@ export function formatIdsCsv(
     uniqueIds.push(normalized);
   }
 
-  const csv = uniqueIds.length > 0 ? `${uniqueIds.join('\n')}\n` : '';
+  const csv = uniqueIds.length > 0 ? `Id\n${uniqueIds.join('\n')}\n` : 'Id\n';
   const exportedAt = new Date().toISOString();
   return {
     csv,
@@ -281,42 +281,28 @@ export function formatParticipantsCsv(
   csv: string;
   stats: CsvExportStats;
 } {
-  const mode = options?.mode ?? 'ids_only';
   const lines: string[] = [];
-  let duplicateCount = 0;
-  let invalidCount = 0;
-  let exportedCount = 0;
-
   const stats = streamParticipantsToCsvLines(
     records,
     (chunk) => {
       lines.push(chunk);
     },
     {
-      mode,
-      includeBom: options?.includeBom,
+      mode: 'ids_only',
       jobId: options?.jobId,
       limit: options?.limit,
     },
   );
-  duplicateCount = stats.duplicateCount;
-  invalidCount = stats.invalidCount;
-  exportedCount = stats.exportedCount;
 
   return {
     csv: lines.join(''),
-    stats: {
-      ...stats,
-      duplicateCount,
-      invalidCount,
-      exportedCount,
-    },
+    stats,
   };
 }
 
 /**
- * Streams validated, deduplicated, injection-safe UTF-8 CSV chunks directly to a sink
- * (e.g. Express Response.write) without buffering large datasets in memory.
+ * Streams validated, deduplicated, single-column UTF-8 CSV ("Id" header only)
+ * directly to a sink without buffering large datasets in memory.
  */
 export function streamParticipantsToCsvLines(
   records: Iterable<ParticipantCsvRecord>,
@@ -328,7 +314,6 @@ export function streamParticipantsToCsvLines(
     limit?: number;
   },
 ): CsvExportStats {
-  const mode = options?.mode ?? 'ids_only';
   const maxLimit =
     options?.limit && Number.isFinite(options.limit) && options.limit > 0
       ? Math.floor(options.limit)
@@ -339,18 +324,9 @@ export function streamParticipantsToCsvLines(
   let exportedCount = 0;
   let duplicateCount = 0;
   let invalidCount = 0;
-  let headerWritten = false;
 
-  const ensureHeader = () => {
-    if (headerWritten) return;
-    headerWritten = true;
-    if (options?.includeBom) {
-      writeChunk('\uFEFF');
-    }
-    if (mode === 'structured') {
-      writeChunk('telegram_user_id,username,first_name,role,retrieval_source\n');
-    }
-  };
+  // Strict ID-only CSV policy: always write exact "Id" single-column header.
+  writeChunk('Id\n');
 
   for (const record of records) {
     if (exportedCount >= maxLimit) {
@@ -370,20 +346,7 @@ export function streamParticipantsToCsvLines(
     }
     seenIds.add(normalizedId);
 
-    ensureHeader();
-
-    if (mode === 'ids_only') {
-      writeChunk(`${normalizedId}\n`);
-    } else {
-      const usernameCell = csvEscapeCell(record.username ?? '');
-      const firstNameCell = csvEscapeCell(record.firstName ?? '');
-      const roleCell = csvEscapeCell(record.role ?? 'member');
-      const sourceCell = csvEscapeCell(record.retrievalSource ?? '');
-      writeChunk(
-        `${normalizedId},${usernameCell},${firstNameCell},${roleCell},${sourceCell}\n`,
-      );
-    }
-
+    writeChunk(`${normalizedId}\n`);
     exportedCount += 1;
   }
 

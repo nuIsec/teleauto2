@@ -67,10 +67,30 @@ export interface GoogleIdentityProfile {
   expiresAt?: number;
 }
 
+function safeDecryptOptional(
+  payload: string | null | undefined,
+  cfg: ReturnType<typeof loadConfig>,
+): string {
+  if (!payload) return '';
+  try {
+    return decryptSecret(payload, cfg.encryptionKey, {
+      primaryKeyId: cfg.encryptionKeyId,
+      previousKeys: cfg.encryptionPreviousKeys,
+    });
+  } catch {
+    return '';
+  }
+}
+
 export async function completeGoogleUserSignIn(
   conn: DatabaseConnection,
   profile: GoogleIdentityProfile,
-  meta: { ipAddress: string; userAgent?: string; encryptionKey: string },
+  meta: {
+    ipAddress: string;
+    userAgent?: string;
+    encryptionKey: string;
+    encryptionKeyId?: string;
+  },
 ): Promise<{ userId: string; role: 'user' | 'admin'; rawSessionToken: string; expiresAt: number }> {
   if (!profile.emailVerified) {
     throw new Error('Google account email is not verified.');
@@ -163,10 +183,10 @@ export async function completeGoogleUserSignIn(
         provider: 'google',
         providerAccountId: profile.sub,
         accessTokenEnc: profile.accessToken
-          ? encryptSecret(profile.accessToken, meta.encryptionKey)
+          ? encryptSecret(profile.accessToken, meta.encryptionKey, meta.encryptionKeyId)
           : null,
         refreshTokenEnc: profile.refreshToken
-          ? encryptSecret(profile.refreshToken, meta.encryptionKey)
+          ? encryptSecret(profile.refreshToken, meta.encryptionKey, meta.encryptionKeyId)
           : null,
         expiresAt: profile.expiresAt ?? null,
         createdAt: now,
@@ -177,10 +197,10 @@ export async function completeGoogleUserSignIn(
         .update(oauthAccounts)
         .set({
           accessTokenEnc: profile.accessToken
-            ? encryptSecret(profile.accessToken, meta.encryptionKey)
+            ? encryptSecret(profile.accessToken, meta.encryptionKey, meta.encryptionKeyId)
             : existingOauth.accessTokenEnc,
           refreshTokenEnc: profile.refreshToken
-            ? encryptSecret(profile.refreshToken, meta.encryptionKey)
+            ? encryptSecret(profile.refreshToken, meta.encryptionKey, meta.encryptionKeyId)
             : existingOauth.refreshTokenEnc,
           expiresAt: profile.expiresAt ?? existingOauth.expiresAt,
           updatedAt: now,
@@ -532,6 +552,7 @@ export function createAuthRouter(): Router {
           ipAddress: clientIp,
           userAgent,
           encryptionKey: cfg.encryptionKey,
+          encryptionKeyId: cfg.encryptionKeyId,
         },
       );
 
@@ -615,7 +636,7 @@ export function createAuthRouter(): Router {
               host: platform.smtpHost,
               port: platform.smtpPort,
               user: platform.smtpUser,
-              pass: decryptSecret(platform.smtpPassEnc, cfg.encryptionKey),
+              pass: safeDecryptOptional(platform.smtpPassEnc, cfg),
               from: platform.smtpFrom,
             }
           : undefined;
@@ -684,7 +705,7 @@ export function createAuthRouter(): Router {
             host: platform.smtpHost,
             port: platform.smtpPort,
             user: platform.smtpUser,
-            pass: decryptSecret(platform.smtpPassEnc, cfg.encryptionKey),
+            pass: safeDecryptOptional(platform.smtpPassEnc, cfg),
             from: platform.smtpFrom,
           }
         : undefined;

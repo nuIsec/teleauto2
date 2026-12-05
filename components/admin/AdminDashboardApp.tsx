@@ -163,8 +163,6 @@ export function AdminDashboardApp() {
       userEmail: string;
       userName: string;
       accountStatus: string;
-      telegramUsername: string | null;
-      telegramFirstName: string | null;
       lastConnectedAt: number | null;
       createdAt: number;
     }>
@@ -275,8 +273,6 @@ export function AdminDashboardApp() {
             userEmail: string;
             userName: string;
             accountStatus: string;
-            telegramUsername: string | null;
-            telegramFirstName: string | null;
             lastConnectedAt: number | null;
             createdAt: number;
           }>;
@@ -1398,7 +1394,7 @@ export function AdminDashboardApp() {
                       <tr key={acc.id}>
                         <td className="py-2.5 pr-4 text-zinc-800 dark:text-zinc-200">{acc.userEmail}</td>
                         <td className="py-2.5 pr-4 font-mono-tabular text-zinc-700 dark:text-zinc-300">
-                          {acc.telegramUsername || acc.telegramFirstName || 'Authorized Account'}
+                          Telegram Account
                         </td>
                         <td className="py-2.5 pr-4 capitalize">
                           <span

@@ -1,6 +1,7 @@
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { generateId, type AppDb, type DatabaseConnection } from '../database/index.ts';
 import {
+  directMemberCampaigns,
   importRecords,
   invitationCampaigns,
   subscriptionPlans,
@@ -198,6 +199,16 @@ export async function getUserUsageMetrics(
       ),
     );
 
+  const [directCampaignsCountRow] = await conn.db
+    .select({ count: sql<number>`count(*)` })
+    .from(directMemberCampaigns)
+    .where(
+      and(
+        eq(directMemberCampaigns.userId, userId),
+        gte(directMemberCampaigns.createdAt, monthStart),
+      ),
+    );
+
   const [lookupsCountRow] = await conn.db
     .select({ count: sql<number>`count(*)` })
     .from(telegramApiLogs)
@@ -211,7 +222,9 @@ export async function getUserUsageMetrics(
 
   return {
     importedIdsThisMonth: Number(importedCountRow?.count ?? 0),
-    campaignsThisMonth: Number(campaignsCountRow?.count ?? 0),
+    campaignsThisMonth:
+      Number(campaignsCountRow?.count ?? 0) +
+      Number(directCampaignsCountRow?.count ?? 0),
     channelLookupsToday: Number(lookupsCountRow?.count ?? 0),
   };
 }

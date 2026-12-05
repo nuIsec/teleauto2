@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { generateId, getDatabase, type AppDb } from '../database/index.ts';
 import {
   auditLogs,
+  directMemberCampaigns,
   importedFiles,
   importRecords,
   invitationCampaigns,
@@ -22,6 +23,7 @@ import {
   TelegramServiceError,
 } from '../integrations/telegram.ts';
 import {
+  exportRateLimiter,
   getClientIp,
   requireAuth,
   type RequestWithAuth,
@@ -38,10 +40,26 @@ import {
   parseCsvIdentifiers,
   streamParticipantsToCsvLines,
 } from '../utils/csv.ts';
+import { redactSensitiveText } from '../utils/errors.ts';
 import { normalizeTelegramUserId } from '../utils/telegramId.ts';
 
 function paramStr(val: string | string[] | undefined): string {
   return Array.isArray(val) ? (val[0] ?? '') : (val ?? '');
+}
+
+function parsePositiveInt(raw: unknown, fallback: number, max: number): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (!Number.isFinite(n) || n < 1) {
+    return fallback;
+  }
+  return Math.min(max, Math.floor(n));
+}
+
+function parseOptionalLimit(raw: unknown, max: number): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(n) || n < 1) return undefined;
+  return Math.min(max, Math.floor(n));
 }
 
 const upload = multer({
@@ -67,7 +85,17 @@ const upload = multer({
 });
 
 const exportIdsSchema = z.object({
-  ids: z.array(z.union([z.string(), z.number()])).min(1).max(100000),
+  ids: z
+    .array(
+      z.union([
+        z.string().trim().min(1).max(32),
+        z.number().int().positive().refine((n) => Number.isSafeInteger(n), {
+          message: 'Large Telegram IDs must be passed as strings.',
+        }),
+      ]),
+    )
+    .min(1)
+    .max(100000),
   limit: z.number().int().min(1).max(100000).optional(),
 });
 
@@ -121,6 +149,16 @@ export function createUserRouter(): Router {
         and(
           eq(invitationCampaigns.userId, userId),
           eq(invitationCampaigns.status, 'completed'),
+        ),
+      );
+
+    const [completedDirectCampaignsRow] = await conn.db
+      .select({ count: sql<number>`count(*)` })
+      .from(directMemberCampaigns)
+      .where(
+        and(
+          eq(directMemberCampaigns.userId, userId),
+          eq(directMemberCampaigns.status, 'completed'),
         ),
       );
 
@@ -195,7 +233,9 @@ export function createUserRouter(): Router {
       usage,
       stats: {
         totalImportedIds: Number(totalImportedRow?.count ?? 0),
-        completedCampaigns: Number(completedCampaignsRow?.count ?? 0),
+        completedCampaigns:
+          Number(completedCampaignsRow?.count ?? 0) +
+          Number(completedDirectCampaignsRow?.count ?? 0),
         pendingJoinRequests: Number(pendingJoinRequestsRow?.count ?? 0),
       },
       chartSeries: days,
@@ -203,7 +243,7 @@ export function createUserRouter(): Router {
     });
   });
 
-  router.post('/export/ids', async (req: RequestWithAuth, res) => {
+  router.post('/export/ids', exportRateLimiter, async (req: RequestWithAuth, res) => {
     const parsed = exportIdsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Provide at least one valid numeric ID to export.' });
@@ -251,7 +291,7 @@ export function createUserRouter(): Router {
     res.status(200).send(csv);
   });
 
-  router.get('/export/file/:fileId', async (req: RequestWithAuth, res) => {
+  router.get('/export/file/:fileId', exportRateLimiter, async (req: RequestWithAuth, res) => {
     const conn = await getDatabase();
     const userId = req.authUser!.id;
     const [file] = await conn.db
@@ -267,7 +307,7 @@ export function createUserRouter(): Router {
       return;
     }
 
-    const maxLimit = req.query.limit ? Number(req.query.limit) : undefined;
+    const maxLimit = parseOptionalLimit(req.query.limit, 100000);
     const rows = await conn.db
       .select({ normalizedId: importRecords.normalizedId })
       .from(importRecords)
@@ -296,10 +336,7 @@ export function createUserRouter(): Router {
       (chunk) => chunks.push(chunk),
       {
         mode: 'ids_only',
-        limit:
-          maxLimit && Number.isFinite(maxLimit) && maxLimit > 0
-            ? maxLimit
-            : undefined,
+        limit: maxLimit,
       },
     );
 
@@ -334,8 +371,8 @@ export function createUserRouter(): Router {
 
   router.get('/files', async (req: RequestWithAuth, res) => {
     const conn = await getDatabase();
-    const page = Math.max(1, Number(req.query.page || 1));
-    const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize || 20)));
+    const page = parsePositiveInt(req.query.page, 1, 10000);
+    const pageSize = parsePositiveInt(req.query.pageSize, 20, 50);
     const offset = (page - 1) * pageSize;
 
     const files = await conn.db
@@ -480,8 +517,8 @@ export function createUserRouter(): Router {
       return;
     }
 
-    const page = Math.max(1, Number(req.query.page || 1));
-    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 50)));
+    const page = parsePositiveInt(req.query.page, 1, 10000);
+    const pageSize = parsePositiveInt(req.query.pageSize, 50, 100);
     const offset = (page - 1) * pageSize;
 
     const rows = await conn.db
@@ -734,7 +771,18 @@ export function createUserRouter(): Router {
       .limit(100);
 
     const requests = await conn.db
-      .select()
+      .select({
+        id: joinRequests.id,
+        campaignId: joinRequests.campaignId,
+        communityId: joinRequests.communityId,
+        telegramUserId: joinRequests.telegramUserId,
+        inviteLink: joinRequests.inviteLink,
+        status: joinRequests.status,
+        reviewedByUserId: joinRequests.reviewedByUserId,
+        reviewedAt: joinRequests.reviewedAt,
+        requestedAt: joinRequests.requestedAt,
+        createdAt: joinRequests.createdAt,
+      })
       .from(joinRequests)
       .where(eq(joinRequests.communityId, campaign.communityId))
       .orderBy(desc(joinRequests.requestedAt))
@@ -832,7 +880,16 @@ export function createUserRouter(): Router {
     const userId = req.authUser!.id;
     const rows = await conn.db
       .select({
-        request: joinRequests,
+        id: joinRequests.id,
+        campaignId: joinRequests.campaignId,
+        communityId: joinRequests.communityId,
+        telegramUserId: joinRequests.telegramUserId,
+        inviteLink: joinRequests.inviteLink,
+        status: joinRequests.status,
+        reviewedByUserId: joinRequests.reviewedByUserId,
+        reviewedAt: joinRequests.reviewedAt,
+        requestedAt: joinRequests.requestedAt,
+        createdAt: joinRequests.createdAt,
         communityTitle: telegramCommunities.title,
         communityUsername: telegramCommunities.username,
       })
@@ -846,11 +903,7 @@ export function createUserRouter(): Router {
       .limit(100);
 
     res.json({
-      joinRequests: rows.map((r) => ({
-        ...r.request,
-        communityTitle: r.communityTitle,
-        communityUsername: r.communityUsername,
-      })),
+      joinRequests: rows,
     });
   });
 
@@ -1034,7 +1087,16 @@ export function createUserRouter(): Router {
       .orderBy(desc(telegramApiLogs.createdAt))
       .limit(50);
 
-    res.json({ auditLogs: audit, telegramApiLogs: apiCalls });
+    res.json({
+      auditLogs: audit.map((a) => ({
+        ...a,
+        detailsJson: a.detailsJson ? redactSensitiveText(a.detailsJson) : null,
+      })),
+      telegramApiLogs: apiCalls.map((c) => ({
+        ...c,
+        errorDescription: c.errorDescription ? redactSensitiveText(c.errorDescription) : null,
+      })),
+    });
   });
 
   router.patch('/settings/profile', async (req: RequestWithAuth, res) => {

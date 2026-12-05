@@ -203,6 +203,22 @@ export const retrievalJobRateLimiter = rateLimit({
   message: { error: 'Please wait before starting additional retrieval jobs.' },
 });
 
+export const exportRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Export rate limit exceeded. Please wait before downloading again.' },
+});
+
+export const inspectRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Inspection rate limit exceeded. Please wait before trying again.' },
+});
+
 export const apiRateLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 180,

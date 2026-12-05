@@ -3,6 +3,11 @@ import crypto from 'node:crypto';
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const EPHEMERAL_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
 
+export interface EncryptionKeyEntry {
+  keyId: string;
+  key: string;
+}
+
 export interface AppConfig {
   nodeEnv: string;
   isProduction: boolean;
@@ -18,6 +23,8 @@ export interface AppConfig {
   trustProxy: boolean | number;
   sessionSecret: string;
   encryptionKey: string;
+  encryptionKeyId: string;
+  encryptionPreviousKeys: EncryptionKeyEntry[];
   adminEmail: string;
   googleClientId: string;
   googleClientSecret: string;
@@ -33,6 +40,65 @@ export interface AppConfig {
   telegramApiId: number | null;
   telegramApiHash: string;
   telegramMtprotoTimeoutMs: number;
+}
+
+export function deriveEncryptionKeyId(rawKey: string): string {
+  return crypto.createHash('sha256').update(rawKey, 'utf8').digest('hex').slice(0, 8);
+}
+
+export function parsePreviousEncryptionKeys(raw: string | undefined): EncryptionKeyEntry[] {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return [];
+
+  const entries: EncryptionKeyEntry[] = [];
+  const pushKey = (candidate: string, explicitId?: string) => {
+    const clean = candidate.trim();
+    if (!clean) return;
+    entries.push({
+      keyId: explicitId?.trim() || deriveEncryptionKeyId(clean),
+      key: clean,
+    });
+  };
+
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string') {
+            pushKey(item);
+          } else if (item && typeof item === 'object') {
+            const rec = item as { key?: unknown; keyId?: unknown; id?: unknown };
+            if (typeof rec.key === 'string') {
+              pushKey(
+                rec.key,
+                typeof rec.keyId === 'string'
+                  ? rec.keyId
+                  : typeof rec.id === 'string'
+                    ? rec.id
+                    : undefined,
+              );
+            }
+          }
+        }
+        return entries;
+      }
+    } catch {
+      // Fall back to comma-separated parsing
+    }
+  }
+
+  for (const part of trimmed.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    const eqIdx = token.indexOf('=');
+    if (eqIdx > 0 && eqIdx < token.length - 1) {
+      pushKey(token.slice(eqIdx + 1), token.slice(0, eqIdx));
+    } else {
+      pushKey(token);
+    }
+  }
+  return entries;
 }
 
 export function parseTelegramApiId(raw: string | undefined): number | null {
@@ -81,6 +147,11 @@ export function loadConfig(): AppConfig {
 
   const sessionSecret = process.env.SESSION_SECRET?.trim() || EPHEMERAL_SESSION_SECRET;
   const encryptionKey = process.env.ENCRYPTION_KEY?.trim() || EPHEMERAL_ENCRYPTION_KEY;
+  const encryptionKeyId =
+    process.env.ENCRYPTION_KEY_ID?.trim() || deriveEncryptionKeyId(encryptionKey);
+  const encryptionPreviousKeys = parsePreviousEncryptionKeys(
+    process.env.ENCRYPTION_PREVIOUS_KEYS,
+  );
 
   const appUrl =
     process.env.APP_URL?.trim() ||
@@ -111,6 +182,8 @@ export function loadConfig(): AppConfig {
     trustProxy,
     sessionSecret,
     encryptionKey,
+    encryptionKeyId,
+    encryptionPreviousKeys,
     adminEmail: (process.env.ADMIN_EMAIL || '').trim().toLowerCase(),
     googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
     googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),

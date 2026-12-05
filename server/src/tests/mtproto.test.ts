@@ -368,7 +368,8 @@ test('Session encryption at rest, cross-user isolation, revocation, and disconne
     assert.ok(dbRow);
     assert.notEqual(dbRow.encryptedSession, secretSession);
     assert.equal(dbRow.encryptedSession.includes(secretSession), false);
-    assert.equal(dbRow.encryptedSession.split(':').length, 3);
+    assert.equal(dbRow.encryptedSession.startsWith('v2:'), true);
+    assert.equal(dbRow.encryptedSession.split(':').length, 5);
 
     // Owner decrypts cleanly
     const decrypted = await getAuthorizedDecryptedSession(conn, {
@@ -510,7 +511,8 @@ test('Official 2-step explicit phone auth links encrypted session and rejects in
       confirmAccountLink: true,
     });
     assert.equal(linked.accountStatus, 'active');
-    assert.equal(linked.telegramUsername, '@verified_member');
+    assert.equal('telegramUsername' in linked, false);
+    assert.equal('telegramFirstName' in linked, false);
 
     // Challenge is consumed and deleted (cannot be replayed)
     const leftoverChallenges = await conn.db

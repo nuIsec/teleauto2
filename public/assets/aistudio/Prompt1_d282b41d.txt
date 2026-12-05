@@ -1,0 +1,175 @@
+TeleBridge – Security Hardening & Strict ID-Only Data Policy
+
+You are working on the existing TeleBridge project. Inspect the entire current workspace and implement the security improvements described below directly into the existing codebase.
+
+IMPORTANT: Do not redesign the application, introduce unrelated features, or change its existing core functionality. This task is strictly limited to security hardening, session protection, data privacy, and enforcing the existing ID-only export policy.
+
+1. Strict CSV Export Policy – ID Only
+
+This is a mandatory requirement.
+
+All CSV exports must contain exactly ONE column:
+
+"Id"
+
+Example:
+
+Id
+123456789
+987654321
+
+Requirements:
+
+- Never add Username, First Name, Last Name, Phone Number, Access Hash, or any other field.
+- Do not add optional columns or user-selectable export fields.
+- Do not include metadata, timestamps, account information, or community information in CSV files.
+- Preserve Telegram IDs as exact strings to prevent precision loss with large 64-bit identifiers.
+- Ensure that every CSV export endpoint, background export job, and download mechanism follows this rule.
+- Do not silently convert IDs into JavaScript numbers.
+- Ensure that CSV generation cannot accidentally expose session data, authentication tokens, or internal database fields.
+
+The CSV header must always be exactly "Id".
+
+2. Telegram Session Encryption
+
+Implement secure encryption for all stored Telegram MTProto sessions.
+
+Requirements:
+
+- Use AES-256-GCM or an equally secure authenticated encryption algorithm.
+- Encrypt session data before storing it in the database.
+- Never store raw, unencrypted Telegram session strings.
+- Use cryptographically secure random nonces/IVs.
+- Store encryption metadata safely alongside the ciphertext.
+- Keep encryption keys exclusively in environment variables or a secure secrets-management mechanism.
+- Never hardcode encryption keys in source code.
+- Never expose encryption keys to frontend code.
+- Never return encrypted or decrypted session strings through ordinary API responses.
+- Implement safe key rotation support without losing access to existing encrypted sessions.
+- Validate authentication tags during decryption and handle failures securely.
+
+If the project already has an encryption implementation, audit and strengthen it instead of creating an unnecessary parallel system.
+
+3. Hide Sensitive Session Information
+
+Completely prevent sensitive Telegram authentication information from appearing in the user interface.
+
+Never display:
+
+- Telegram session strings.
+- API Hash values.
+- OTP codes.
+- Authentication tokens.
+- Encryption keys.
+- Raw MTProto credentials.
+- Internal authentication payloads.
+
+The interface may display only non-sensitive connection status information that already exists in the application, such as Connected, Disconnected, or Session Expired.
+
+Do not introduce usernames, phone numbers, profile information, or other personal information as additional UI features.
+
+4. Secure Logging and Error Handling
+
+Audit the entire backend and frontend logging system.
+
+Requirements:
+
+- Never log raw session strings.
+- Never log OTP codes.
+- Never log API Hash values.
+- Never log encryption keys or authentication tokens.
+- Never log decrypted session data.
+- Sanitize exceptions and error messages before writing them to logs.
+- Prevent request bodies containing authentication secrets from being logged.
+- Ensure production error responses do not expose stack traces, internal paths, SQL queries, or sensitive implementation details.
+- Keep useful diagnostic information without exposing confidential data.
+
+Implement centralized redaction for sensitive fields so that accidental logging is prevented consistently across the application.
+
+5. Database and API Security
+
+Review the existing database schema, repositories, services, and API routes.
+
+Implement or strengthen:
+
+- Authentication and authorization checks.
+- Ownership verification for every account, session, retrieval job, and export operation.
+- Protection against insecure direct object references (IDOR).
+- Input validation and strict server-side validation.
+- Secure handling of authentication credentials.
+- Protection against accidental exposure of sensitive database fields.
+- Parameterized database queries.
+- Appropriate rate limiting for authentication and sensitive operations.
+- Safe session lifecycle management.
+- Secure production error handling.
+
+Users must never be able to access another user's Telegram sessions, jobs, or exported files.
+
+6. Data Minimization
+
+Do not introduce new personal-data collection.
+
+Do not add:
+
+- Username extraction or display.
+- First or last name extraction.
+- Phone number extraction.
+- Profile pictures.
+- Biographical information.
+- Access hashes in exported data.
+- Additional participant information.
+
+Keep the existing functionality focused on retrieving Telegram numeric IDs that are legitimately accessible through the authorized Telegram API.
+
+Do not bypass Telegram permissions, privacy restrictions, FloodWait, rate limits, or other platform protections.
+
+7. Automated Tests and Verification
+
+Add or update automated tests to verify:
+
+1. CSV exports contain exactly one column named "Id".
+2. No additional fields can appear in CSV output.
+3. Large Telegram IDs remain exact strings.
+4. Session data is encrypted before database persistence.
+5. Raw session strings are never returned by API endpoints.
+6. Sensitive credentials are redacted from logs.
+7. Unauthorized users cannot access another user's sessions or exports.
+8. Invalid encryption keys and authentication-tag failures are handled safely.
+9. Existing retrieval functionality continues working.
+10. Existing application functionality is not unintentionally broken.
+
+Run the available test, lint, type-check, and build commands.
+
+Do not claim that a command passed unless it was actually executed successfully.
+
+8. Implementation Restrictions
+
+- Work directly within the existing project.
+- Inspect the current architecture before making changes.
+- Preserve existing working functionality.
+- Reuse existing security utilities where appropriate.
+- Do not create duplicate encryption systems.
+- Do not add unrelated features.
+- Do not modify the visual identity or redesign the dashboard.
+- Do not add new participant fields to the database or interface.
+- Do not change the CSV format under any circumstances.
+- Do not replace existing functionality with mock implementations.
+- Use backward-compatible database migrations whenever required.
+- Never delete existing user data or sessions during migrations.
+
+9. Final Verification Report
+
+After implementation, provide a concise report containing:
+
+- Files modified.
+- Security improvements implemented.
+- Encryption algorithm and key-management approach.
+- Confirmation that session secrets are not exposed in API responses, UI, or logs.
+- Confirmation that CSV exports contain only the "Id" column.
+- Database migrations performed.
+- Tests and commands actually executed.
+- Any remaining security limitations or unresolved issues.
+
+Final Non-Negotiable Rule:
+
+TeleBridge must continue exporting numeric Telegram IDs only. No usernames, names, phone numbers, access hashes, or any other participant information may be added to CSV exports or introduced as new UI features. Security improvements must not expand the application's data collection scope.

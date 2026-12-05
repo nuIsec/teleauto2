@@ -105,9 +105,9 @@ export function createTelegramWebhookRouter(): Router {
               campaignId: matchedCampaignId,
               communityId: community.id,
               telegramUserId: fromUserId,
-              username: jr.from.username ? `@${jr.from.username}` : null,
-              firstName: jr.from.first_name ?? null,
-              lastName: jr.from.last_name ?? null,
+              username: null,
+              firstName: null,
+              lastName: null,
               inviteLink: jr.invite_link?.invite_link ?? null,
               status: 'pending',
               requestedAt: jr.date * 1000,
@@ -138,7 +138,7 @@ export function createTelegramWebhookRouter(): Router {
       res.json({ ok: true });
     } catch (err) {
       logStructured('error', 'telegram_webhook_error', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
       res.status(500).json({ error: 'Webhook processing error' });
     }

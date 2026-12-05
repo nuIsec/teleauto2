@@ -9,6 +9,7 @@ import {
   telegramMtprotoChallenges,
   users,
 } from '../database/schema.ts';
+import { redactSensitiveText } from '../utils/errors.ts';
 
 export type TelegramAccountStatus =
   | 'active'
@@ -18,6 +19,9 @@ export type TelegramAccountStatus =
 
 export type TelegramConnectionStatus =
   | 'connected'
+  | 'rate_limited'
+  | 'revoked'
+  | 'expired'
   | 'disconnected'
   | 'error'
   | 'unknown';
@@ -28,8 +32,6 @@ export interface SafeTelegramAccountSummary {
   accountStatus: TelegramAccountStatus;
   connectionStatus: TelegramConnectionStatus;
   telegramUserId: string | null;
-  telegramUsername: string | null;
-  telegramFirstName: string | null;
   lastConnectedAt: number | null;
   lastValidationAt: number | null;
   lastError: string | null;
@@ -53,13 +55,11 @@ export function toSafeTelegramAccountSummary(
     accountStatus: row.accountStatus as TelegramAccountStatus,
     connectionStatus: (row.connectionStatus || 'unknown') as TelegramConnectionStatus,
     telegramUserId: row.telegramUserId,
-    telegramUsername: row.telegramUsername,
-    telegramFirstName: row.telegramFirstName,
     lastConnectedAt: row.lastConnectedAt,
     lastValidationAt: row.lastValidationAt ?? null,
-    lastError: row.lastError ?? null,
+    lastError: row.lastError ? redactSensitiveText(row.lastError) : null,
     revokedAt: row.revokedAt,
-    revokedReason: row.revokedReason,
+    revokedReason: row.revokedReason ? redactSensitiveText(row.revokedReason) : null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -135,8 +135,8 @@ export class TelegramAccountRepository {
     userId: string;
     encryptedSession: string;
     telegramUserId: string | null;
-    telegramUsername: string | null;
-    telegramFirstName: string | null;
+    telegramUsername?: string | null;
+    telegramFirstName?: string | null;
   }): Promise<SafeTelegramAccountSummary | null> {
     const now = Date.now();
     const id = generateId('tga');
@@ -166,8 +166,8 @@ export class TelegramAccountRepository {
         accountStatus: 'active',
         connectionStatus: 'connected',
         telegramUserId: params.telegramUserId,
-        telegramUsername: params.telegramUsername,
-        telegramFirstName: params.telegramFirstName,
+        telegramUsername: null,
+        telegramFirstName: null,
         lastConnectedAt: now,
         lastValidationAt: now,
         lastError: null,
@@ -186,6 +186,26 @@ export class TelegramAccountRepository {
     return saved ? toSafeTelegramAccountSummary(saved) : null;
   }
 
+  async updateEncryptedSession(params: {
+    accountId: string;
+    userId: string;
+    encryptedSession: string;
+  }): Promise<void> {
+    await this.conn.db
+      .update(telegramAccounts)
+      .set({
+        encryptedSession: params.encryptedSession,
+        updatedAt: Date.now(),
+      })
+      .where(
+        and(
+          eq(telegramAccounts.id, params.accountId),
+          eq(telegramAccounts.userId, params.userId),
+          eq(telegramAccounts.accountStatus, 'active'),
+        ),
+      );
+  }
+
   async updateConnectionValidation(params: {
     accountId: string;
     userId: string;
@@ -198,21 +218,16 @@ export class TelegramAccountRepository {
     };
   }): Promise<SafeTelegramAccountSummary | null> {
     const now = Date.now();
+    const safeError = params.lastError ? redactSensitiveText(params.lastError) : null;
     const res = await this.conn.db
       .update(telegramAccounts)
       .set({
         connectionStatus: params.connectionStatus,
         lastValidationAt: now,
-        lastError: params.lastError ?? null,
+        lastError: safeError,
         ...(params.connectionStatus === 'connected' ? { lastConnectedAt: now } : {}),
         ...(params.profile?.telegramUserId !== undefined
           ? { telegramUserId: params.profile.telegramUserId }
-          : {}),
-        ...(params.profile?.telegramUsername !== undefined
-          ? { telegramUsername: params.profile.telegramUsername }
-          : {}),
-        ...(params.profile?.telegramFirstName !== undefined
-          ? { telegramFirstName: params.profile.telegramFirstName }
           : {}),
         updatedAt: now,
       })
@@ -239,6 +254,7 @@ export class TelegramAccountRepository {
     reason: string;
   }): Promise<{ id: string; userId: string } | null> {
     const now = Date.now();
+    const safeReason = redactSensitiveText(params.reason);
     const condition = params.userId
       ? and(
           eq(telegramAccounts.id, params.accountId),
@@ -258,11 +274,11 @@ export class TelegramAccountRepository {
       .update(telegramAccounts)
       .set({
         accountStatus: params.status,
-        connectionStatus: 'disconnected',
+        connectionStatus: params.status === 'expired' ? 'expired' : 'revoked',
         encryptedSession: '',
         revokedAt: now,
-        revokedReason: params.reason,
-        lastError: params.reason,
+        revokedReason: safeReason,
+        lastError: safeReason,
         lastValidationAt: now,
         updatedAt: now,
       })

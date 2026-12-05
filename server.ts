@@ -5,6 +5,7 @@ import next from 'next';
 import { loadConfig, validateStartupConfig } from './server/src/config/env.ts';
 import { getDatabase } from './server/src/database/index.ts';
 import { CampaignWorker } from './server/src/jobs/campaignWorker.ts';
+import { DirectMemberWorker } from './server/src/jobs/directMemberWorker.ts';
 import { RetrievalWorker } from './server/src/jobs/retrievalWorker.ts';
 import {
   apiRateLimiter,
@@ -15,12 +16,16 @@ import {
 import { getMtprotoManager } from './server/src/integrations/telegramMtproto.ts';
 import { createAdminRouter } from './server/src/routes/adminRoutes.ts';
 import { createAuthRouter } from './server/src/routes/authRoutes.ts';
+import { createDirectCampaignRouter } from './server/src/routes/directCampaignRoutes.ts';
 import { createMtprotoRouter } from './server/src/routes/mtprotoRoutes.ts';
 import { createPublicRouter } from './server/src/routes/publicRoutes.ts';
 import { createTelegramRouter } from './server/src/routes/telegramRoutes.ts';
 import { createTelegramWebhookRouter } from './server/src/routes/telegramWebhookRoutes.ts';
 import { createUserRouter } from './server/src/routes/userRoutes.ts';
-import { requestIdMiddleware } from './server/src/utils/errors.ts';
+import {
+  requestIdMiddleware,
+  sanitizeClientErrorMessage,
+} from './server/src/utils/errors.ts';
 import { logStructured } from './server/src/utils/logger.ts';
 
 export function createApiApp(): Express {
@@ -33,8 +38,8 @@ export function createApiApp(): Express {
   app.use(createSecurityHeadersMiddleware());
   app.use('/api', requestIdMiddleware);
   app.use('/api', cookieParser());
-  app.use('/api', express.json({ limit: '1mb' }));
-  app.use('/api', express.urlencoded({ extended: false, limit: '1mb' }));
+  app.use('/api', express.json({ limit: '2mb' }));
+  app.use('/api', express.urlencoded({ extended: false, limit: '2mb' }));
   app.use('/api', apiRateLimiter);
   app.use('/api', verifyCsrfOrigin);
   app.use('/api', attachAuthUser);
@@ -57,6 +62,7 @@ export function createApiApp(): Express {
   app.use('/api', createTelegramWebhookRouter());
   app.use('/api', createMtprotoRouter());
   app.use('/api', createTelegramRouter());
+  app.use('/api', createDirectCampaignRouter());
   app.use('/api/admin', createAdminRouter());
   app.use('/api', createUserRouter());
 
@@ -71,11 +77,34 @@ export function createApiApp(): Express {
       res: express.Response,
       _next: express.NextFunction,
     ) => {
-      const message =
-        err instanceof Error ? err.message : 'Unexpected server error.';
-      logStructured('error', 'unhandled_express_error', { error: message });
+      const errObj = err as { type?: string; name?: string; message?: string };
+      const isMalformedJson = errObj?.type === 'entity.parse.failed';
+      const isUploadError =
+        errObj?.name === 'MulterError' ||
+        (typeof errObj?.message === 'string' &&
+          errObj.message.includes('Only .csv or .txt files are permitted'));
+      const statusCode = isMalformedJson || isUploadError ? 400 : 500;
+
+      logStructured('error', 'unhandled_express_error', {
+        statusCode,
+        error: err,
+      });
+
       if (res.headersSent) return;
-      res.status(400).json({ error: message });
+      const clientMessage = isMalformedJson
+        ? 'Invalid JSON request body.'
+        : isUploadError
+          ? sanitizeClientErrorMessage(
+              err,
+              'Invalid file upload request.',
+              cfg.isProduction,
+            )
+          : sanitizeClientErrorMessage(
+              err,
+              'An unexpected server error occurred.',
+              cfg.isProduction,
+            );
+      res.status(statusCode).json({ error: clientMessage });
     },
   );
 
@@ -113,6 +142,9 @@ async function main(): Promise<void> {
   const worker = new CampaignWorker(conn);
   worker.start(1500);
 
+  const directWorker = new DirectMemberWorker(conn);
+  directWorker.start(1500);
+
   const retrievalWorker = new RetrievalWorker(conn);
   retrievalWorker.start(1500);
 
@@ -129,6 +161,7 @@ async function main(): Promise<void> {
     logStructured('info', 'graceful_shutdown_start', { signal });
     await Promise.all([
       worker.stop(),
+      directWorker.stop(),
       retrievalWorker.stop(),
       getMtprotoManager(conn).shutdownAll(),
     ]);
@@ -161,7 +194,7 @@ const isDirectExecution =
 if (isDirectExecution) {
   void main().catch((err) => {
     logStructured('error', 'fatal_startup_error', {
-      error: err instanceof Error ? err.message : String(err),
+      error: err,
     });
     process.exit(1);
   });
